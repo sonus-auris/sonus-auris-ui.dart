@@ -262,23 +262,6 @@ void main() {
     expect(session.refreshToken, 'refresh-1');
   });
 
-<<<<<<< HEAD
-  test('verifyEmailOtp rejects malformed codes before any request', () async {
-    var called = false;
-    final client = AuthClient(
-      config: _config,
-      httpClient: MockClient((req) async {
-        called = true;
-        return http.Response('{}', 200);
-      }),
-    );
-
-    await expectLater(
-      client.verifyEmailOtp(email: 'a@example.test', code: '12345a'),
-      throwsA(isA<FormatException>()),
-    );
-    expect(called, isFalse);
-=======
   test(
     'verifyEmailOtp requires exactly six digits without a request',
     () async {
@@ -291,7 +274,7 @@ void main() {
         }),
       );
 
-      for (final invalidCode in [' ', '12345', '1234567', '12x456']) {
+      for (final invalidCode in [' ', '12345', '1234567', '12x456', '12345a']) {
         await expectLater(
           client.verifyEmailOtp(email: 'a@example.test', code: invalidCode),
           throwsA(isA<FormatException>()),
@@ -304,7 +287,7 @@ void main() {
   test('consumeMagicLink accepts only the configured callback URI', () async {
     final encoded = jsonDecode(sessionBody()) as Map<String, Object?>;
     final callback = Uri.parse(
-      'sonusauris-console://auth/callback'
+      'https://console.example/auth/callback'
       '#access_token=${encoded['access_token']}'
       '&refresh_token=${encoded['refresh_token']}'
       '&expires_in=3600',
@@ -321,7 +304,6 @@ void main() {
       () => client.consumeMagicLink(callback.replace(scheme: 'another-app')),
       throwsA(isA<FormatException>()),
     );
->>>>>>> origin/main
   });
 
   test('refreshSession uses the refresh_token grant', () async {
