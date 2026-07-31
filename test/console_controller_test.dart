@@ -177,7 +177,6 @@ void main() {
     expect(controller.pendingEmail, 'a@example.test');
   });
 
-<<<<<<< HEAD
   test('a new account must enroll MFA before any console data loads', () async {
     final controller = controllerWith(
       devices: [
