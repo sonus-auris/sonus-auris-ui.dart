@@ -1,20 +1,14 @@
 // Persistence for the session + this install's device id.
 //
-<<<<<<< HEAD
 // Web-safe by construction: an abstract [TokenStore] with two implementations
 // chosen at runtime by [kIsWeb]. Native desktop uses the OS keychain via
-// flutter_secure_storage; web uses shared_preferences (browser storage — not a
-// secret vault, but it only ever holds a short-lived GoTrue session that the
-// server revalidates on every call, never a long-lived credential).
-import 'dart:convert';
-
-=======
-// Web-safe by construction: native desktop uses the OS keychain via
 // flutter_secure_storage. Web sessions stay in memory because a Supabase
 // refresh token is a long-lived bearer credential and browser preferences are
-// readable by injected script. Only the non-secret install id is persisted on
+// readable by injected script. Only the non-secret install id and the pending
+// magic-link PKCE state (useless without the emailed link) are persisted on
 // web.
->>>>>>> origin/main
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
