@@ -454,26 +454,14 @@ class ConsoleController extends ChangeNotifier {
       }
       _session = session;
       await _store.writeSession(session);
-<<<<<<< HEAD
-      final disposition = await _refreshMfaState();
-      if (disposition != _MfaDisposition.satisfied) {
+      final nextPhase = await _refreshMfaState();
+      if (nextPhase != AuthPhase.signedIn) {
         throw StateError(
           'The second factor was not activated. Start enrollment again.',
         );
       }
       _message = 'Two-factor authentication is on.';
       if (_phase == AuthPhase.mfaEnrollmentRequired) {
-=======
-      final nextPhase = await _refreshMfaState();
-      _message = 'Two-factor authentication is on.';
-      if (_phase == AuthPhase.mfaEnrollmentRequired) {
-        if (nextPhase != AuthPhase.signedIn) {
-          throw StateError(
-            'The second factor was verified, but Supabase did not issue an '
-            'AAL2 session.',
-          );
-        }
->>>>>>> origin/main
         await _enterConsole();
       }
     });
