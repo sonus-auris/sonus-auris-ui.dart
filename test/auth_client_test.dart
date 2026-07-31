@@ -200,10 +200,6 @@ void main() {
     }
     expect(calls, 0);
   });
-=======
-    },
-  );
->>>>>>> origin/main
 
   test(
     'PKCE exchange errors are generic and malformed success fails closed',
