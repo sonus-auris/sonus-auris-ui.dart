@@ -570,18 +570,6 @@ class ConsoleController extends ChangeNotifier {
     if (!hasVerified) {
       _challengeFactorId = null;
       _challengeId = null;
-<<<<<<< HEAD
-      return _MfaDisposition.enrollmentRequired;
-    }
-    final pending = hasVerified && (_session?.aal ?? 'aal1') != 'aal2';
-    if (pending && _challengeFactorId == null) {
-      // Default to the first verified factor for the challenge screen.
-      _challengeFactorId = _factors.firstWhere((f) => f.isVerified).id;
-    }
-    return pending
-        ? _MfaDisposition.challengeRequired
-        : _MfaDisposition.satisfied;
-=======
       return AuthPhase.mfaEnrollmentRequired;
     }
     if (!(_session?.isPasswordlessAal2 ?? false)) {
@@ -597,7 +585,6 @@ class ConsoleController extends ChangeNotifier {
     _challengeFactorId = null;
     _challengeId = null;
     return AuthPhase.signedIn;
->>>>>>> origin/main
   }
 
   Future<void> _ensureFreshToken() async {
