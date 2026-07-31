@@ -23,7 +23,6 @@ class ConsoleConfig {
     this.backendBaseUrl = '',
     this.authRedirectUrl = '',
     this.stripePaymentLink = '',
-    this.authRedirectUrl = 'sonusauris-console://auth/callback',
   });
 
   /// Reads the compile-time environment.
