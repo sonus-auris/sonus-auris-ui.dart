@@ -132,16 +132,7 @@ class ConsoleController extends ChangeNotifier {
     _session = stored;
     try {
       await _ensureFreshToken();
-<<<<<<< HEAD
       await _continueAfterFirstFactor();
-=======
-      final nextPhase = await _refreshMfaState();
-      if (nextPhase != AuthPhase.signedIn) {
-        _setPhase(nextPhase);
-        return;
-      }
-      await _enterConsole();
->>>>>>> origin/main
     } catch (_) {
       // A stale/invalid stored session shouldn't strand the app on a spinner.
       await _clearSession();
