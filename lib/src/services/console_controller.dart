@@ -197,14 +197,8 @@ class ConsoleController extends ChangeNotifier {
         email: _pendingEmail,
         code: code,
       );
-<<<<<<< HEAD
       await _store.clearPendingMagicLink();
-      await _requireExpectedIdentity(session, _pendingEmail);
-      _session = session;
-      await _store.writeSession(session);
-      await _continueAfterFirstFactor();
-=======
-      await _acceptFirstFactorSession(session);
+      await _acceptFirstFactorSession(session, expectedEmail: _pendingEmail);
     });
   }
 
@@ -213,8 +207,7 @@ class ConsoleController extends ChangeNotifier {
   Future<void> consumeMagicLink(Uri callback) async {
     await _guard(() async {
       final session = await _auth.consumeMagicLink(callback);
-      await _acceptFirstFactorSession(session);
->>>>>>> origin/main
+      await _acceptFirstFactorSession(session, expectedEmail: _pendingEmail);
     });
   }
 
