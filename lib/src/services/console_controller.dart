@@ -488,21 +488,40 @@ class ConsoleController extends ChangeNotifier {
 
   String get _accessToken => _session?.accessToken ?? '';
 
-<<<<<<< HEAD
+  /// Adopts a first-factor session (email code or magic link): verifies it is
+  /// passwordless and belongs to the identity that requested sign-in, persists
+  /// it, then continues to enrollment, the MFA challenge, or the console.
+  Future<void> _acceptFirstFactorSession(
+    SupabaseSession session, {
+    String? expectedEmail,
+    String? successMessage,
+  }) async {
+    if (!session.hasPasswordlessFirstFactor) {
+      throw StateError(
+        'Supabase did not return a passwordless session. Sign in again.',
+      );
+    }
+    await _requireExpectedIdentity(session, expectedEmail ?? _pendingEmail);
+    _session = session;
+    _pendingEmail = session.email;
+    await _store.writeSession(session);
+    await _continueAfterFirstFactor(successMessage: successMessage);
+  }
+
   Future<void> _continueAfterFirstFactor({String? successMessage}) async {
-    final disposition = await _refreshMfaState();
-    switch (disposition) {
-      case _MfaDisposition.enrollmentRequired:
+    final nextPhase = await _refreshMfaState();
+    switch (nextPhase) {
+      case AuthPhase.mfaEnrollmentRequired:
         _message =
             'Set up an authenticator app or verified phone to finish creating '
             'your account.';
         _setPhase(AuthPhase.mfaEnrollmentRequired);
         return;
-      case _MfaDisposition.challengeRequired:
+      case AuthPhase.mfaRequired:
         _message = 'Enter your two-factor code to finish signing in.';
         _setPhase(AuthPhase.mfaRequired);
         return;
-      case _MfaDisposition.satisfied:
+      default:
         await _enterConsole();
         if (successMessage != null) {
           _message = successMessage;
@@ -512,40 +531,10 @@ class ConsoleController extends ChangeNotifier {
   }
 
   Future<void> _enterConsole() async {
-    if ((_session?.aal ?? 'aal1') != 'aal2' ||
-        !_factors.any((factor) => factor.isVerified)) {
-      throw StateError(
-        'A verified second factor is required before entering the console.',
-=======
-  Future<void> _acceptFirstFactorSession(SupabaseSession session) async {
-    if (!session.hasPasswordlessFirstFactor) {
-      throw StateError(
-        'Supabase did not return a passwordless session. Sign in again.',
-      );
-    }
-    _session = session;
-    await _store.writeSession(session);
-    final nextPhase = await _refreshMfaState();
-    if (nextPhase == AuthPhase.mfaEnrollmentRequired) {
-      _message =
-          'Set up an authenticator app or verified phone to finish signing in.';
-      _phase = nextPhase;
-      return;
-    }
-    if (nextPhase == AuthPhase.mfaRequired) {
-      _message = 'Enter your two-factor code to finish signing in.';
-      _phase = nextPhase;
-      return;
-    }
-    await _enterConsole();
-  }
-
-  Future<void> _enterConsole() async {
     final hasVerifiedFactor = _factors.any((factor) => factor.isVerified);
     if (!hasVerifiedFactor || !(_session?.isPasswordlessAal2 ?? false)) {
       throw StateError(
         'Passwordless sign-in and a verified second factor are required.',
->>>>>>> origin/main
       );
     }
     _setPhase(AuthPhase.signedIn);
