@@ -47,11 +47,23 @@ class FakeTokenStore implements TokenStore {
   Future<void> clearPendingMagicLink() async => _pending = null;
 }
 
-<<<<<<< HEAD
-String token({String aal = 'aal1', String email = 'a@example.test'}) {
+String token({
+  String aal = 'aal1',
+  String email = 'a@example.test',
+  List<String>? methods,
+}) {
   String seg(Map<String, Object?> m) =>
       base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
-  return '${seg({'alg': 'HS256'})}.${seg({'sub': 'user-1', 'email': email, 'aal': aal})}.sig';
+  final authenticationMethods = methods ?? ['otp', if (aal == 'aal2') 'totp'];
+  return '${seg({'alg': 'HS256'})}.${seg({
+    'sub': 'user-1',
+    'email': email,
+    'aal': aal,
+    'exp': DateTime.now().toUtc().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
+    'amr': [
+      for (final method in authenticationMethods) {'method': method},
+    ],
+  })}.sig';
 }
 
 String sessionJson({String aal = 'aal1', String email = 'a@example.test'}) =>
@@ -61,29 +73,6 @@ String sessionJson({String aal = 'aal1', String email = 'a@example.test'}) =>
       'expires_in': 3600,
       'user': {'id': 'user-1', 'email': email},
     });
-=======
-String token({String aal = 'aal1', List<String>? methods}) {
-  String seg(Map<String, Object?> m) =>
-      base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
-  final authenticationMethods = methods ?? ['otp', if (aal == 'aal2') 'totp'];
-  return '${seg({'alg': 'HS256'})}.${seg({
-    'sub': 'user-1',
-    'email': 'a@example.test',
-    'aal': aal,
-    'exp': DateTime.now().toUtc().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
-    'amr': [
-      for (final method in authenticationMethods) {'method': method},
-    ],
-  })}.sig';
-}
-
-String sessionJson({String aal = 'aal1'}) => jsonEncode({
-  'access_token': token(aal: aal),
-  'refresh_token': 'r',
-  'expires_in': 3600,
-  'user': {'id': 'user-1', 'email': 'a@example.test'},
-});
->>>>>>> origin/main
 
 /// A mock GoTrue + PostgREST backend routed by path. [factors] controls whether
 /// the account has a verified MFA factor.
