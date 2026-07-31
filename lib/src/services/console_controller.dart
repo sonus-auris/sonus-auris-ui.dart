@@ -243,11 +243,9 @@ class ConsoleController extends ChangeNotifier {
           codeVerifier: pending.codeVerifier,
         );
         await _store.clearPendingMagicLink();
-        await _requireExpectedIdentity(session, pending.email);
-        _session = session;
-        _pendingEmail = session.email;
-        await _store.writeSession(session);
-        await _continueAfterFirstFactor(
+        await _acceptFirstFactorSession(
+          session,
+          expectedEmail: pending.email,
           successMessage: 'Signed in with your magic link.',
         );
       });
