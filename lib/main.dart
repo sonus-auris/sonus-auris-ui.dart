@@ -27,12 +27,8 @@ class SonusConsoleApp extends StatefulWidget {
 class _SonusConsoleAppState extends State<SonusConsoleApp> {
   late final ConsoleController _controller;
   late final AppLinks _appLinks;
-<<<<<<< HEAD
   StreamSubscription<Uri>? _appLinkSubscription;
   final Set<String> _handledAuthLinks = <String>{};
-=======
-  StreamSubscription<Uri>? _linkSubscription;
->>>>>>> origin/main
 
   @override
   void initState() {
