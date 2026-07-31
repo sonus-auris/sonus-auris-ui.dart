@@ -29,24 +29,15 @@ enum AuthPhase {
   codeSent,
 
   /// First factor cleared, but this account has no verified second factor yet.
+  /// Console data remains inaccessible until enrollment is verified.
   mfaEnrollmentRequired,
 
   /// First factor cleared but the account requires a second factor.
   mfaRequired,
 
-<<<<<<< HEAD
-  /// First factor cleared but this account has no verified second factor yet.
-  /// Console data remains inaccessible until enrollment is verified.
-  mfaEnrollmentRequired,
-
-  /// Fully signed in with a verified `aal2` session.
-=======
   /// Fully signed in with a verified factor and an `aal2` access token.
->>>>>>> origin/main
   signedIn,
 }
-
-enum _MfaDisposition { enrollmentRequired, challengeRequired, satisfied }
 
 class ConsoleController extends ChangeNotifier {
   ConsoleController({
