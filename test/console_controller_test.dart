@@ -348,33 +348,6 @@ void main() {
     expect(controller.phase, AuthPhase.signedIn);
     expect(controller.isSignedIn, isTrue);
   });
-=======
-  test(
-    'verifying a code with no MFA requires enrollment and loads no data',
-    () async {
-      final controller = controllerWith(
-        devices: [
-          {
-            'user_id': 'user-1',
-            'device_id': 'phone-1',
-            'display_name': 'Pixel',
-            'platform': 'android',
-            'role': 'recorder',
-            'last_seen_at': '2026-07-17T00:00:00Z',
-            'created_at': '2026-07-01T00:00:00Z',
-          },
-        ],
-      );
-      await controller.bootstrap();
-      await controller.sendEmailCode('a@example.test');
-      await controller.verifyEmailCode('123456');
-      expect(controller.phase, AuthPhase.mfaEnrollmentRequired);
-      expect(controller.isSignedIn, isFalse);
-      expect(controller.activeRecorderCount, 0);
-      expect(controller.entitlement.deviceLimit, 2); // free default, no row
-    },
-  );
->>>>>>> origin/main
 
   test('a verified factor forces the MFA challenge before entering', () async {
     final controller = controllerWith(
