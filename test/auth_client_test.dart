@@ -332,11 +332,7 @@ void main() {
         isA<StateError>().having(
           (e) => e.message,
           'message',
-<<<<<<< HEAD
           'That code was not accepted. Request a fresh one and try again.',
-=======
-          contains('expired'),
->>>>>>> origin/main
         ),
       ),
     );
