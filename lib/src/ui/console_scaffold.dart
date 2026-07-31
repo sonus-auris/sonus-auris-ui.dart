@@ -25,7 +25,6 @@ class ConsoleScaffold extends StatelessWidget {
           case AuthPhase.codeSent:
           case AuthPhase.mfaEnrollmentRequired:
           case AuthPhase.mfaRequired:
-          case AuthPhase.mfaEnrollmentRequired:
             return SignInScreen(controller: controller);
           case AuthPhase.signedIn:
             return ConsoleHome(controller: controller);
