@@ -37,7 +37,6 @@ String sessionBody({String aal = 'aal1'}) {
             ],
           }),
         ),
->>>>>>> origin/main
       )
       .replaceAll('=', '');
   final token = '$header.$payload.sig';
