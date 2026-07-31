@@ -179,26 +179,13 @@ class AuthClient {
     required String code,
   }) async {
     _requireEmail(email);
-<<<<<<< HEAD
-    final trimmedCode = code.trim();
-    if (trimmedCode.length != 6 ||
-        !trimmedCode.runes.every((rune) => rune >= 0x30 && rune <= 0x39)) {
-      throw const FormatException('Enter the 6-digit code from the email.');
-    }
+    final normalizedCode = _requireSixDigitCode(code);
     final json = await _post(
       'verify',
-      {'type': 'email', 'email': email.trim(), 'token': trimmedCode},
+      {'type': 'email', 'email': email.trim(), 'token': normalizedCode},
       'That code was not accepted. Request a fresh one and try again.',
       exposeServerError: false,
     );
-=======
-    final normalizedCode = _requireSixDigitCode(code);
-    final json = await _post('verify', {
-      'type': 'email',
-      'email': email.trim(),
-      'token': normalizedCode,
-    }, 'That code was not accepted. Request a fresh one and try again.');
->>>>>>> origin/main
     return SupabaseSession.fromJson(json);
   }
 
