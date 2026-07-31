@@ -33,10 +33,6 @@ class ConsoleConfig {
       authRedirectUrl = const String.fromEnvironment('SONUS_AUTH_REDIRECT_URL'),
       stripePaymentLink = const String.fromEnvironment(
         'SONUS_STRIPE_PAYMENT_LINK',
-      ),
-      authRedirectUrl = const String.fromEnvironment(
-        'SONUS_AUTH_REDIRECT_URL',
-        defaultValue: 'sonusauris-console://auth/callback',
       );
 
   /// Supabase project URL, e.g. `https://abc.supabase.co`.
