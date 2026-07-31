@@ -101,7 +101,6 @@ ConsoleController controllerWith({
     }
     if (path == '/auth/v1/user') {
       return http.Response(
-<<<<<<< HEAD
         jsonEncode({'id': 'user-1', 'factors': factorState}),
         200,
       );
@@ -125,9 +124,6 @@ ConsoleController controllerWith({
               'uri': 'otpauth://totp/SonusAuris:test',
             },
         }),
-=======
-        jsonEncode({'id': 'user-1', 'factors': factors}),
->>>>>>> origin/main
         200,
       );
     }
