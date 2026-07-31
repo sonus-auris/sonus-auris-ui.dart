@@ -193,7 +193,7 @@ class AuthClient {
   /// exact application URI configured for this build. Supabase may return an
   /// implicit session in the fragment or a token hash in the query string.
   Future<SupabaseSession> consumeMagicLink(Uri callback) async {
-    final expected = config.authRedirectUri;
+    final expected = magicLinkRedirectUri ?? config.authRedirectUri;
     if (callback.scheme != expected.scheme ||
         callback.host != expected.host ||
         callback.port != expected.port ||
