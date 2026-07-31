@@ -70,7 +70,6 @@ void main() {
       final body = jsonDecode(captured.body) as Map<String, Object?>;
       expect(body['email'], 'a@example.test');
       expect(body['create_user'], true);
-<<<<<<< HEAD
       expect(body['code_challenge'], _challenge);
       expect(body['code_challenge_method'], 's256');
     },
