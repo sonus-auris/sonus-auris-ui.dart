@@ -475,13 +475,7 @@ class AuthClient {
         'Supabase URL must use HTTPS except localhost development.',
       );
     }
-<<<<<<< HEAD
-    if (base.userInfo.isNotEmpty ||
-        base.query.isNotEmpty ||
-        base.fragment.isNotEmpty) {
-=======
     if (base.userInfo.isNotEmpty || base.hasQuery || base.hasFragment) {
->>>>>>> origin/main
       throw const FormatException(
         'Supabase URL must not contain credentials, a query, or a fragment.',
       );
