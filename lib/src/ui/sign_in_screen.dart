@@ -184,11 +184,7 @@ class _CodeStepState extends State<_CodeStep> {
           title: 'Check your email',
           subtitle:
               'Enter the 6-digit code we sent to ${controller.pendingEmail}, '
-<<<<<<< HEAD
-              'or use the one-time link in the email as a fallback.',
-=======
-              'or tap the magic link in the email.',
->>>>>>> origin/main
+              'or use the one-time magic link in the email as a fallback.',
         ),
         TextField(
           controller: _code,
