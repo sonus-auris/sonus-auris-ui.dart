@@ -39,11 +39,9 @@ class SignInScreen extends StatelessWidget {
       case AuthPhase.codeSent:
         return _CodeStep(controller: controller);
       case AuthPhase.mfaEnrollmentRequired:
-        return MfaEnrollmentStep(controller: controller);
+        return _MfaEnrollmentStep(controller: controller);
       case AuthPhase.mfaRequired:
         return _MfaStep(controller: controller);
-      case AuthPhase.mfaEnrollmentRequired:
-        return _MfaEnrollmentStep(controller: controller);
       case AuthPhase.loading:
       case AuthPhase.signedOut:
       case AuthPhase.signedIn:
