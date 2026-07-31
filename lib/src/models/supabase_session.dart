@@ -99,7 +99,6 @@ class SupabaseSession {
       (exp * 1000).round(),
       isUtc: true,
     );
->>>>>>> origin/main
     final expiresAt = json['expires_at'];
     if (expiresAt is num) {
       final responseExpiry = DateTime.fromMillisecondsSinceEpoch(
