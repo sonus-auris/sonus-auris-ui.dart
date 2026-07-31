@@ -20,11 +20,7 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>CFBundleURLName</key>
-<<<<<<< HEAD
 			<string>app.sonusauris.console.auth</string>
-=======
-			<string>com.sonusauris.console.auth</string>
->>>>>>> origin/main
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>sonusauris-console</string>
