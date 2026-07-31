@@ -61,11 +61,7 @@ class _SonusConsoleAppState extends State<SonusConsoleApp> {
 
   @override
   void dispose() {
-<<<<<<< HEAD
     _appLinkSubscription?.cancel();
-=======
-    _linkSubscription?.cancel();
->>>>>>> origin/main
     _controller.dispose();
     super.dispose();
   }
