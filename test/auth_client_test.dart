@@ -20,9 +20,6 @@ String sessionBody({String aal = 'aal1'}) {
       .replaceAll('=', '');
   final payload = base64Url
       .encode(
-<<<<<<< HEAD
-        utf8.encode('{"sub":"user-1","email":"a@example.test","aal":"$aal"}'),
-=======
         utf8.encode(
           jsonEncode({
             'sub': 'user-1',
