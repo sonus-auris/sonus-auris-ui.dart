@@ -60,19 +60,11 @@ void main() {
           return http.Response('{}', 200);
         }),
       );
-<<<<<<< HEAD
       await client.sendEmailOtp('a@example.test', codeVerifier: _verifier);
       expect(captured.url.path, '/auth/v1/otp');
       expect(
         captured.url.queryParameters['redirect_to'],
         'https://console.example/auth/callback',
-=======
-      await client.sendEmailOtp('a@example.test');
-      expect(captured.url.path, '/auth/v1/otp');
-      expect(
-        captured.url.queryParameters['redirect_to'],
-        'sonusauris-console://auth/callback',
->>>>>>> origin/main
       );
       expect(captured.headers['apikey'], 'sb_publishable_test');
       final body = jsonDecode(captured.body) as Map<String, Object?>;
