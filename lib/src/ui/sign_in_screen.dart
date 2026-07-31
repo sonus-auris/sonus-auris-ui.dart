@@ -125,14 +125,9 @@ class _EmailStepState extends State<_EmailStep> {
         const _Header(
           title: 'Sign in',
           subtitle:
-<<<<<<< HEAD
               'Enter your email and we\'ll send a 6-digit one-time code. '
               'No password needed — new accounts are created automatically. '
               'The email link is a fallback.',
-=======
-              'Enter your email and we\'ll send a one-time code. No '
-              'password needed — new accounts are created automatically.',
->>>>>>> origin/main
         ),
         TextField(
           controller: _email,
