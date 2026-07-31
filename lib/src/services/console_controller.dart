@@ -470,24 +470,12 @@ class ConsoleController extends ChangeNotifier {
 
   Future<void> removeFactor(String factorId) async {
     await _guard(() async {
-<<<<<<< HEAD
-      final target = _factors
-          .where((factor) => factor.id == factorId)
-          .firstOrNull;
-      final verifiedCount = _factors
-          .where((factor) => factor.isVerified)
-          .length;
-      if (target?.isVerified == true && verifiedCount <= 1) {
-        throw StateError(
-          'Two-factor authentication is mandatory. Add and verify another '
-          'method before removing this one.',
-=======
       final verified = _factors.where((factor) => factor.isVerified).toList();
       if (verified.length <= 1 &&
           verified.any((factor) => factor.id == factorId)) {
         throw StateError(
-          'Add and verify another two-factor method before removing this one.',
->>>>>>> origin/main
+          'Two-factor authentication is mandatory. Add and verify another '
+          'method before removing this one.',
         );
       }
       await _auth.unenrollFactor(_accessToken, factorId);
