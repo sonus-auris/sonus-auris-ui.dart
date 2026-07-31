@@ -83,15 +83,6 @@ class SupabaseSession {
     );
   }
 
-<<<<<<< HEAD
-  /// Prefers an absolute `expires_at` (epoch seconds); falls back to
-  /// `expires_in` (seconds from now), then the token's own `exp` claim, then a
-  /// conservative one-hour default.
-  static DateTime _expiry(
-    Map<String, Object?> json,
-    Map<String, Object?> claims,
-  ) {
-=======
   /// Requires the token's signed `exp` claim, then chooses the earliest of that
   /// and any response-level expiry fields. Inconsistent metadata can only
   /// shorten a session, never extend it beyond the JWT.
