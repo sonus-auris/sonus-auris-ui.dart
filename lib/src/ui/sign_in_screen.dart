@@ -7,7 +7,6 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../models/mfa.dart';
 import '../services/console_controller.dart';
 import '../theme/console_theme.dart';
-import 'account_screen.dart';
 
 class SignInScreen extends StatelessWidget {
   const SignInScreen({super.key, required this.controller});
