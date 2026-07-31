@@ -64,12 +64,8 @@ class AuthClient {
         'code_challenge_method': 's256',
       },
       'Sending the sign-in code failed.',
-<<<<<<< HEAD
       query: {'redirect_to': redirect},
       exposeServerError: false,
-=======
-      query: {'redirect_to': config.authRedirectUri.toString()},
->>>>>>> origin/main
     );
   }
 
