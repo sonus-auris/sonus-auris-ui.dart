@@ -250,21 +250,8 @@ class PrefsTokenStore implements TokenStore {
 
   @override
   Future<void> clearSession() async {
-<<<<<<< HEAD
-    final prefs = await _p;
-    for (final key in [
-      _kAccessToken,
-      _kRefreshToken,
-      _kExpiresAt,
-      _kUserId,
-      _kEmail,
-    ]) {
-      await prefs.remove(key);
-    }
-=======
     await _purgeLegacyBrowserSession();
     _session = null;
->>>>>>> origin/main
   }
 
   @override
