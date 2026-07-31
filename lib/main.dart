@@ -27,8 +27,12 @@ class SonusConsoleApp extends StatefulWidget {
 class _SonusConsoleAppState extends State<SonusConsoleApp> {
   late final ConsoleController _controller;
   late final AppLinks _appLinks;
+<<<<<<< HEAD
   StreamSubscription<Uri>? _appLinkSubscription;
   final Set<String> _handledAuthLinks = <String>{};
+=======
+  StreamSubscription<Uri>? _linkSubscription;
+>>>>>>> origin/main
 
   @override
   void initState() {
@@ -36,6 +40,7 @@ class _SonusConsoleAppState extends State<SonusConsoleApp> {
     _controller = ConsoleController(
       config: const ConsoleConfig.fromEnvironment(),
     );
+<<<<<<< HEAD
     // Instantiate before async bootstrap so cold-start links are retained.
     _appLinks = AppLinks();
     _appLinkSubscription = _appLinks.uriLinkStream.listen(
@@ -57,11 +62,30 @@ class _SonusConsoleAppState extends State<SonusConsoleApp> {
     if (!_handledAuthLinks.add(link.toString())) return;
     final accepted = await _controller.acceptMagicLink(link);
     if (accepted) clearBrowserAuthFragment();
+=======
+    _appLinks = AppLinks();
+    unawaited(_bootstrapAuth());
+    _linkSubscription = _appLinks.uriLinkStream.listen(
+      (uri) => unawaited(_controller.consumeMagicLink(uri)),
+    );
+  }
+
+  Future<void> _bootstrapAuth() async {
+    await _controller.bootstrap();
+    final initialLink = await _appLinks.getInitialLink();
+    if (initialLink != null) {
+      await _controller.consumeMagicLink(initialLink);
+    }
+>>>>>>> origin/main
   }
 
   @override
   void dispose() {
+<<<<<<< HEAD
     _appLinkSubscription?.cancel();
+=======
+    _linkSubscription?.cancel();
+>>>>>>> origin/main
     _controller.dispose();
     super.dispose();
   }

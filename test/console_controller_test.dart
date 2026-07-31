@@ -47,6 +47,7 @@ class FakeTokenStore implements TokenStore {
   Future<void> clearPendingMagicLink() async => _pending = null;
 }
 
+<<<<<<< HEAD
 String token({String aal = 'aal1', String email = 'a@example.test'}) {
   String seg(Map<String, Object?> m) =>
       base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
@@ -60,6 +61,29 @@ String sessionJson({String aal = 'aal1', String email = 'a@example.test'}) =>
       'expires_in': 3600,
       'user': {'id': 'user-1', 'email': email},
     });
+=======
+String token({String aal = 'aal1', List<String>? methods}) {
+  String seg(Map<String, Object?> m) =>
+      base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
+  final authenticationMethods = methods ?? ['otp', if (aal == 'aal2') 'totp'];
+  return '${seg({'alg': 'HS256'})}.${seg({
+    'sub': 'user-1',
+    'email': 'a@example.test',
+    'aal': aal,
+    'exp': DateTime.now().toUtc().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
+    'amr': [
+      for (final method in authenticationMethods) {'method': method},
+    ],
+  })}.sig';
+}
+
+String sessionJson({String aal = 'aal1'}) => jsonEncode({
+  'access_token': token(aal: aal),
+  'refresh_token': 'r',
+  'expires_in': 3600,
+  'user': {'id': 'user-1', 'email': 'a@example.test'},
+});
+>>>>>>> origin/main
 
 /// A mock GoTrue + PostgREST backend routed by path. [factors] controls whether
 /// the account has a verified MFA factor.
@@ -88,6 +112,7 @@ ConsoleController controllerWith({
     }
     if (path == '/auth/v1/user') {
       return http.Response(
+<<<<<<< HEAD
         jsonEncode({'id': 'user-1', 'factors': factorState}),
         200,
       );
@@ -111,6 +136,9 @@ ConsoleController controllerWith({
               'uri': 'otpauth://totp/SonusAuris:test',
             },
         }),
+=======
+        jsonEncode({'id': 'user-1', 'factors': factors}),
+>>>>>>> origin/main
         200,
       );
     }
@@ -164,6 +192,7 @@ void main() {
     expect(controller.pendingEmail, 'a@example.test');
   });
 
+<<<<<<< HEAD
   test('a new account must enroll MFA before any console data loads', () async {
     final controller = controllerWith(
       devices: [
@@ -334,6 +363,33 @@ void main() {
     expect(controller.phase, AuthPhase.signedIn);
     expect(controller.isSignedIn, isTrue);
   });
+=======
+  test(
+    'verifying a code with no MFA requires enrollment and loads no data',
+    () async {
+      final controller = controllerWith(
+        devices: [
+          {
+            'user_id': 'user-1',
+            'device_id': 'phone-1',
+            'display_name': 'Pixel',
+            'platform': 'android',
+            'role': 'recorder',
+            'last_seen_at': '2026-07-17T00:00:00Z',
+            'created_at': '2026-07-01T00:00:00Z',
+          },
+        ],
+      );
+      await controller.bootstrap();
+      await controller.sendEmailCode('a@example.test');
+      await controller.verifyEmailCode('123456');
+      expect(controller.phase, AuthPhase.mfaEnrollmentRequired);
+      expect(controller.isSignedIn, isFalse);
+      expect(controller.activeRecorderCount, 0);
+      expect(controller.entitlement.deviceLimit, 2); // free default, no row
+    },
+  );
+>>>>>>> origin/main
 
   test('a verified factor forces the MFA challenge before entering', () async {
     final controller = controllerWith(
@@ -361,6 +417,29 @@ void main() {
     // verify returns a fresh aal2 session from the mock, clearing the gate.
     await controller.submitMfaChallenge('123456');
     expect(controller.phase, AuthPhase.signedIn);
+  });
+
+  test('password-backed AAL2 never enters the console', () async {
+    final storedSession = SupabaseSession(
+      accessToken: token(aal: 'aal2', methods: const ['password', 'totp']),
+      refreshToken: 'r',
+      expiresAtUtc: DateTime.now().toUtc().add(const Duration(hours: 1)),
+      userId: 'user-1',
+      email: 'a@example.test',
+    );
+    final store = FakeTokenStore(storedSession);
+    final controller = controllerWith(
+      factors: [
+        {'id': 'f1', 'factor_type': 'totp', 'status': 'verified'},
+      ],
+      store: store,
+    );
+
+    await controller.bootstrap();
+
+    expect(controller.phase, AuthPhase.signedOut);
+    expect(controller.isSignedIn, isFalse);
+    expect(await store.readSession(), isNull);
   });
 
   test('over-limit recorders are locked at the free tier of 2', () async {

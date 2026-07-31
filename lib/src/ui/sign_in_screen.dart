@@ -7,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../models/mfa.dart';
 import '../services/console_controller.dart';
 import '../theme/console_theme.dart';
+import 'account_screen.dart';
 
 class SignInScreen extends StatelessWidget {
   const SignInScreen({super.key, required this.controller});
@@ -37,6 +38,8 @@ class SignInScreen extends StatelessWidget {
     switch (controller.phase) {
       case AuthPhase.codeSent:
         return _CodeStep(controller: controller);
+      case AuthPhase.mfaEnrollmentRequired:
+        return MfaEnrollmentStep(controller: controller);
       case AuthPhase.mfaRequired:
         return _MfaStep(controller: controller);
       case AuthPhase.mfaEnrollmentRequired:
@@ -122,9 +125,14 @@ class _EmailStepState extends State<_EmailStep> {
         const _Header(
           title: 'Sign in',
           subtitle:
+<<<<<<< HEAD
               'Enter your email and we\'ll send a 6-digit one-time code. '
               'No password needed — new accounts are created automatically. '
               'The email link is a fallback.',
+=======
+              'Enter your email and we\'ll send a one-time code. No '
+              'password needed — new accounts are created automatically.',
+>>>>>>> origin/main
         ),
         TextField(
           controller: _email,
@@ -181,7 +189,11 @@ class _CodeStepState extends State<_CodeStep> {
           title: 'Check your email',
           subtitle:
               'Enter the 6-digit code we sent to ${controller.pendingEmail}, '
+<<<<<<< HEAD
               'or use the one-time link in the email as a fallback.',
+=======
+              'or tap the magic link in the email.',
+>>>>>>> origin/main
         ),
         TextField(
           controller: _code,

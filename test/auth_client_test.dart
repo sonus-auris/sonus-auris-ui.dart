@@ -20,7 +20,27 @@ String sessionBody({String aal = 'aal1'}) {
       .replaceAll('=', '');
   final payload = base64Url
       .encode(
+<<<<<<< HEAD
         utf8.encode('{"sub":"user-1","email":"a@example.test","aal":"$aal"}'),
+=======
+        utf8.encode(
+          jsonEncode({
+            'sub': 'user-1',
+            'email': 'a@example.test',
+            'aal': aal,
+            'exp':
+                DateTime.now()
+                    .toUtc()
+                    .add(const Duration(hours: 1))
+                    .millisecondsSinceEpoch ~/
+                1000,
+            'amr': [
+              {'method': 'otp'},
+              if (aal == 'aal2') {'method': 'totp'},
+            ],
+          }),
+        ),
+>>>>>>> origin/main
       )
       .replaceAll('=', '');
   final token = '$header.$payload.sig';
@@ -44,16 +64,25 @@ void main() {
           return http.Response('{}', 200);
         }),
       );
+<<<<<<< HEAD
       await client.sendEmailOtp('a@example.test', codeVerifier: _verifier);
       expect(captured.url.path, '/auth/v1/otp');
       expect(
         captured.url.queryParameters['redirect_to'],
         'https://console.example/auth/callback',
+=======
+      await client.sendEmailOtp('a@example.test');
+      expect(captured.url.path, '/auth/v1/otp');
+      expect(
+        captured.url.queryParameters['redirect_to'],
+        'sonusauris-console://auth/callback',
+>>>>>>> origin/main
       );
       expect(captured.headers['apikey'], 'sb_publishable_test');
       final body = jsonDecode(captured.body) as Map<String, Object?>;
       expect(body['email'], 'a@example.test');
       expect(body['create_user'], true);
+<<<<<<< HEAD
       expect(body['code_challenge'], _challenge);
       expect(body['code_challenge_method'], 's256');
     },
@@ -184,6 +213,10 @@ void main() {
     }
     expect(calls, 0);
   });
+=======
+    },
+  );
+>>>>>>> origin/main
 
   test(
     'PKCE exchange errors are generic and malformed success fails closed',
@@ -246,6 +279,7 @@ void main() {
     expect(session.refreshToken, 'refresh-1');
   });
 
+<<<<<<< HEAD
   test('verifyEmailOtp rejects malformed codes before any request', () async {
     var called = false;
     final client = AuthClient(
@@ -261,6 +295,50 @@ void main() {
       throwsA(isA<FormatException>()),
     );
     expect(called, isFalse);
+=======
+  test(
+    'verifyEmailOtp requires exactly six digits without a request',
+    () async {
+      var called = false;
+      final client = AuthClient(
+        config: _config,
+        httpClient: MockClient((_) async {
+          called = true;
+          return http.Response('{}', 200);
+        }),
+      );
+
+      for (final invalidCode in [' ', '12345', '1234567', '12x456']) {
+        await expectLater(
+          client.verifyEmailOtp(email: 'a@example.test', code: invalidCode),
+          throwsA(isA<FormatException>()),
+        );
+      }
+      expect(called, isFalse);
+    },
+  );
+
+  test('consumeMagicLink accepts only the configured callback URI', () async {
+    final encoded = jsonDecode(sessionBody()) as Map<String, Object?>;
+    final callback = Uri.parse(
+      'sonusauris-console://auth/callback'
+      '#access_token=${encoded['access_token']}'
+      '&refresh_token=${encoded['refresh_token']}'
+      '&expires_in=3600',
+    );
+    final client = AuthClient(
+      config: _config,
+      httpClient: MockClient((_) async => http.Response('{}', 500)),
+    );
+
+    final session = await client.consumeMagicLink(callback);
+    expect(session.userId, 'user-1');
+    expect(session.refreshToken, 'refresh-1');
+    expect(
+      () => client.consumeMagicLink(callback.replace(scheme: 'another-app')),
+      throwsA(isA<FormatException>()),
+    );
+>>>>>>> origin/main
   });
 
   test('refreshSession uses the refresh_token grant', () async {
@@ -289,7 +367,11 @@ void main() {
         isA<StateError>().having(
           (e) => e.message,
           'message',
+<<<<<<< HEAD
           'That code was not accepted. Request a fresh one and try again.',
+=======
+          contains('expired'),
+>>>>>>> origin/main
         ),
       ),
     );

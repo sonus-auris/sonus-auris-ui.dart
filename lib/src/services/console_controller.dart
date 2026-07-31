@@ -28,14 +28,21 @@ enum AuthPhase {
   /// A code was emailed — collect it.
   codeSent,
 
+  /// First factor cleared, but this account has no verified second factor yet.
+  mfaEnrollmentRequired,
+
   /// First factor cleared but the account requires a second factor.
   mfaRequired,
 
+<<<<<<< HEAD
   /// First factor cleared but this account has no verified second factor yet.
   /// Console data remains inaccessible until enrollment is verified.
   mfaEnrollmentRequired,
 
   /// Fully signed in with a verified `aal2` session.
+=======
+  /// Fully signed in with a verified factor and an `aal2` access token.
+>>>>>>> origin/main
   signedIn,
 }
 
@@ -99,6 +106,8 @@ class ConsoleController extends ChangeNotifier {
   List<interfaces.AcousticEvent> _events_ = const [];
   List<interfaces.AcousticEvent> get events => _events_;
 
+  Future<void>? _refreshInFlight;
+
   // MFA challenge state during sign-in.
   String? _challengeFactorId;
   String? _challengeId;
@@ -124,10 +133,24 @@ class ConsoleController extends ChangeNotifier {
       _setPhase(AuthPhase.signedOut);
       return;
     }
+    if (!stored.hasPasswordlessFirstFactor) {
+      await _store.clearSession();
+      _setPhase(AuthPhase.signedOut);
+      return;
+    }
     _session = stored;
     try {
       await _ensureFreshToken();
+<<<<<<< HEAD
       await _continueAfterFirstFactor();
+=======
+      final nextPhase = await _refreshMfaState();
+      if (nextPhase != AuthPhase.signedIn) {
+        _setPhase(nextPhase);
+        return;
+      }
+      await _enterConsole();
+>>>>>>> origin/main
     } catch (_) {
       // A stale/invalid stored session shouldn't strand the app on a spinner.
       await _clearSession();
@@ -192,11 +215,24 @@ class ConsoleController extends ChangeNotifier {
         email: _pendingEmail,
         code: code,
       );
+<<<<<<< HEAD
       await _store.clearPendingMagicLink();
       await _requireExpectedIdentity(session, _pendingEmail);
       _session = session;
       await _store.writeSession(session);
       await _continueAfterFirstFactor();
+=======
+      await _acceptFirstFactorSession(session);
+    });
+  }
+
+  /// Completes passwordless sign-in from a verified operating-system deep link.
+  /// The callback is never logged or persisted; only the resulting session is.
+  Future<void> consumeMagicLink(Uri callback) async {
+    await _guard(() async {
+      final session = await _auth.consumeMagicLink(callback);
+      await _acceptFirstFactorSession(session);
+>>>>>>> origin/main
     });
   }
 
@@ -297,6 +333,13 @@ class ConsoleController extends ChangeNotifier {
         challengeId: challengeId,
         code: code,
       );
+      if (!session.isPasswordlessAal2) {
+        await _expireSession();
+        throw StateError(
+          'Supabase did not preserve passwordless sign-in after MFA. '
+          'Sign in again.',
+        );
+      }
       _session = session;
       await _store.writeSession(session);
       _challengeFactorId = null;
@@ -429,8 +472,16 @@ class ConsoleController extends ChangeNotifier {
         challengeId: challengeId,
         code: code,
       );
+      if (!session.isPasswordlessAal2) {
+        await _expireSession();
+        throw StateError(
+          'Supabase did not preserve passwordless sign-in after MFA. '
+          'Sign in again.',
+        );
+      }
       _session = session;
       await _store.writeSession(session);
+<<<<<<< HEAD
       final disposition = await _refreshMfaState();
       if (disposition != _MfaDisposition.satisfied) {
         throw StateError(
@@ -439,6 +490,17 @@ class ConsoleController extends ChangeNotifier {
       }
       _message = 'Two-factor authentication is on.';
       if (_phase == AuthPhase.mfaEnrollmentRequired) {
+=======
+      final nextPhase = await _refreshMfaState();
+      _message = 'Two-factor authentication is on.';
+      if (_phase == AuthPhase.mfaEnrollmentRequired) {
+        if (nextPhase != AuthPhase.signedIn) {
+          throw StateError(
+            'The second factor was verified, but Supabase did not issue an '
+            'AAL2 session.',
+          );
+        }
+>>>>>>> origin/main
         await _enterConsole();
       }
     });
@@ -447,6 +509,7 @@ class ConsoleController extends ChangeNotifier {
 
   Future<void> removeFactor(String factorId) async {
     await _guard(() async {
+<<<<<<< HEAD
       final target = _factors
           .where((factor) => factor.id == factorId)
           .firstOrNull;
@@ -457,6 +520,13 @@ class ConsoleController extends ChangeNotifier {
         throw StateError(
           'Two-factor authentication is mandatory. Add and verify another '
           'method before removing this one.',
+=======
+      final verified = _factors.where((factor) => factor.isVerified).toList();
+      if (verified.length <= 1 &&
+          verified.any((factor) => factor.id == factorId)) {
+        throw StateError(
+          'Add and verify another two-factor method before removing this one.',
+>>>>>>> origin/main
         );
       }
       await _auth.unenrollFactor(_accessToken, factorId);
@@ -469,6 +539,7 @@ class ConsoleController extends ChangeNotifier {
 
   String get _accessToken => _session?.accessToken ?? '';
 
+<<<<<<< HEAD
   Future<void> _continueAfterFirstFactor({String? successMessage}) async {
     final disposition = await _refreshMfaState();
     switch (disposition) {
@@ -496,6 +567,36 @@ class ConsoleController extends ChangeNotifier {
         !_factors.any((factor) => factor.isVerified)) {
       throw StateError(
         'A verified second factor is required before entering the console.',
+=======
+  Future<void> _acceptFirstFactorSession(SupabaseSession session) async {
+    if (!session.hasPasswordlessFirstFactor) {
+      throw StateError(
+        'Supabase did not return a passwordless session. Sign in again.',
+      );
+    }
+    _session = session;
+    await _store.writeSession(session);
+    final nextPhase = await _refreshMfaState();
+    if (nextPhase == AuthPhase.mfaEnrollmentRequired) {
+      _message =
+          'Set up an authenticator app or verified phone to finish signing in.';
+      _phase = nextPhase;
+      return;
+    }
+    if (nextPhase == AuthPhase.mfaRequired) {
+      _message = 'Enter your two-factor code to finish signing in.';
+      _phase = nextPhase;
+      return;
+    }
+    await _enterConsole();
+  }
+
+  Future<void> _enterConsole() async {
+    final hasVerifiedFactor = _factors.any((factor) => factor.isVerified);
+    if (!hasVerifiedFactor || !(_session?.isPasswordlessAal2 ?? false)) {
+      throw StateError(
+        'Passwordless sign-in and a verified second factor are required.',
+>>>>>>> origin/main
       );
     }
     _setPhase(AuthPhase.signedIn);
@@ -519,17 +620,25 @@ class ConsoleController extends ChangeNotifier {
     }
   }
 
+<<<<<<< HEAD
   /// Loads factors and fails closed unless the session has both an enrolled
   /// factor and the `aal2` claim issued after verifying it.
   Future<_MfaDisposition> _refreshMfaState() async {
     if (_accessToken.isEmpty) {
       return _MfaDisposition.enrollmentRequired;
+=======
+  /// Loads factors and returns the only safe next authentication state.
+  Future<AuthPhase> _refreshMfaState() async {
+    if (_accessToken.isEmpty) {
+      throw StateError('The Supabase access token is missing.');
+>>>>>>> origin/main
     }
     _factors = await _auth.listFactors(_accessToken);
     final hasVerified = _factors.any((f) => f.isVerified);
     if (!hasVerified) {
       _challengeFactorId = null;
       _challengeId = null;
+<<<<<<< HEAD
       return _MfaDisposition.enrollmentRequired;
     }
     final pending = hasVerified && (_session?.aal ?? 'aal1') != 'aal2';
@@ -540,6 +649,23 @@ class ConsoleController extends ChangeNotifier {
     return pending
         ? _MfaDisposition.challengeRequired
         : _MfaDisposition.satisfied;
+=======
+      return AuthPhase.mfaEnrollmentRequired;
+    }
+    if (!(_session?.isPasswordlessAal2 ?? false)) {
+      if (_challengeFactorId == null ||
+          !_factors.any(
+            (factor) => factor.id == _challengeFactorId && factor.isVerified,
+          )) {
+        // Default to the first verified factor for the challenge screen.
+        _challengeFactorId = _factors.firstWhere((f) => f.isVerified).id;
+      }
+      return AuthPhase.mfaRequired;
+    }
+    _challengeFactorId = null;
+    _challengeId = null;
+    return AuthPhase.signedIn;
+>>>>>>> origin/main
   }
 
   Future<void> _ensureFreshToken() async {
@@ -548,11 +674,67 @@ class ConsoleController extends ChangeNotifier {
       return;
     }
     if (session.refreshToken.trim().isEmpty) {
+      await _expireSession();
+      throw StateError('Your secure session expired. Sign in again.');
+    }
+    final inFlight = _refreshInFlight;
+    if (inFlight != null) {
+      await inFlight;
       return;
     }
-    final refreshed = await _auth.refreshSession(session.refreshToken);
-    _session = refreshed;
-    await _store.writeSession(refreshed);
+    final future = _refreshCurrentSession(session);
+    _refreshInFlight = future;
+    try {
+      await future;
+    } finally {
+      _refreshInFlight = null;
+    }
+  }
+
+  Future<void> _refreshCurrentSession(SupabaseSession previous) async {
+    try {
+      var refreshed = await _auth.refreshSession(previous.refreshToken);
+      if (refreshed.userId != previous.userId) {
+        await _expireSession();
+        throw StateError(
+          'Supabase returned a session for another account. Sign in again.',
+        );
+      }
+      if (!refreshed.hasPasswordlessFirstFactor) {
+        await _expireSession();
+        throw StateError(
+          'Supabase did not preserve passwordless sign-in. Sign in again.',
+        );
+      }
+      if (refreshed.refreshToken.trim().isEmpty) {
+        refreshed = refreshed.copyWith(refreshToken: previous.refreshToken);
+      }
+      _session = refreshed;
+      await _store.writeSession(refreshed);
+      if (_phase == AuthPhase.signedIn && !refreshed.isPasswordlessAal2) {
+        final nextPhase = await _refreshMfaState();
+        _setPhase(nextPhase);
+        throw StateError(
+          'Your session needs passwordless sign-in and two-factor verification '
+          'before accessing data.',
+        );
+      }
+    } catch (_) {
+      if (!previous.expiresAtUtc.isAfter(DateTime.now().toUtc())) {
+        await _expireSession();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _expireSession() async {
+    await _clearSession();
+    _deviceList = const [];
+    _events_ = const [];
+    _factors = const [];
+    _entitlement = Entitlement.free;
+    _lockedDeviceIds = const {};
+    _setPhase(AuthPhase.signedOut);
   }
 
   Future<void> _clearSession() async {
