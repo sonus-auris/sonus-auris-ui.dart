@@ -558,18 +558,12 @@ class ConsoleController extends ChangeNotifier {
     }
   }
 
-<<<<<<< HEAD
-  /// Loads factors and fails closed unless the session has both an enrolled
-  /// factor and the `aal2` claim issued after verifying it.
-  Future<_MfaDisposition> _refreshMfaState() async {
-    if (_accessToken.isEmpty) {
-      return _MfaDisposition.enrollmentRequired;
-=======
-  /// Loads factors and returns the only safe next authentication state.
+  /// Loads factors and returns the only safe next authentication state. Fails
+  /// closed unless the session has both an enrolled factor and the `aal2`
+  /// claim issued after verifying it.
   Future<AuthPhase> _refreshMfaState() async {
     if (_accessToken.isEmpty) {
       throw StateError('The Supabase access token is missing.');
->>>>>>> origin/main
     }
     _factors = await _auth.listFactors(_accessToken);
     final hasVerified = _factors.any((f) => f.isVerified);
