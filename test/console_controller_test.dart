@@ -197,6 +197,7 @@ void main() {
     expect(controller.phase, AuthPhase.mfaEnrollmentRequired);
     expect(controller.isSignedIn, isFalse);
     expect(controller.activeRecorderCount, 0);
+    expect(controller.entitlement.deviceLimit, 2); // free default, no row
   });
 
   test('a PKCE magic-link code signs in without URL bearer tokens', () async {
