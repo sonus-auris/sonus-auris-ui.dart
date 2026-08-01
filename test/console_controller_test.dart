@@ -220,6 +220,31 @@ void main() {
     expect(controller.email, 'a@example.test');
   });
 
+  test('a plain page URL is not treated as a sign-in callback', () async {
+    final requests = <String>[];
+    final controller = controllerWith(requests: requests);
+    await controller.bootstrap();
+
+    // On web the ordinary page URL is delivered on the same channel as a real
+    // callback. It carries no sign-in material, so it must be ignored rather
+    // than reported to the user as a broken magic link.
+    for (final plain in [
+      'https://console.example/auth/callback',
+      'https://console.example/auth/callback?utm_source=newsletter',
+      'https://console.example/auth/callback#/devices',
+    ]) {
+      expect(
+        await controller.acceptMagicLink(Uri.parse(plain)),
+        isFalse,
+        reason: '$plain is not a callback',
+      );
+    }
+
+    expect(controller.phase, AuthPhase.signedOut);
+    expect(controller.message, isNull);
+    expect(requests, isEmpty);
+  });
+
   test('an implicit-token callback is handled but never signs in', () async {
     final controller = controllerWith();
     await controller.bootstrap();
