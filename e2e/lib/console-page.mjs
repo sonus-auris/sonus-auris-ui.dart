@@ -11,10 +11,40 @@ import {
   waitForSemanticText,
 } from './flutter-boot.mjs';
 
-/// The `shared_preferences` web backend namespaces every key it writes. Match
-/// on the suffix so the assertions do not depend on that prefix staying put.
+/// The `shared_preferences` web backend namespaces every key it writes (today
+/// with a `flutter.` prefix). Match on the suffix so assertions do not depend
+/// on that prefix staying put.
 export const PENDING_AUTH_SUFFIX = 'sonus.console.pendingAuth.v1';
 export const DEVICE_ID_SUFFIX = 'sonus.console.deviceId';
+
+/// `shared_preferences` stores each value JSON-encoded, so a Dart `String`
+/// lands in `localStorage` as a JSON *string literal* — double-encoded once
+/// the payload is itself JSON. Seeds have to match or the plugin throws.
+export function encodePrefsString(value) {
+  return JSON.stringify(value);
+}
+
+/// Builds the `PendingMagicLink` record `token_store.dart` persists, aged by
+/// [minutesAgo]. `__REDIRECT_URL__` is substituted in-page by [openConsole].
+export function pendingMagicLink({
+  minutesAgo = 0,
+  email = 'seeded@example.test',
+  supabaseUrl = '',
+  redirectUrl = '__REDIRECT_URL__',
+  // A syntactically valid RFC 7636 verifier, so rejection can never be blamed
+  // on the verifier itself.
+  codeVerifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
+} = {}) {
+  return encodePrefsString(
+    JSON.stringify({
+      code_verifier: codeVerifier,
+      email,
+      supabase_url: supabaseUrl,
+      redirect_url: redirectUrl,
+      requested_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+    }),
+  );
+}
 
 /// Key suffixes that must NEVER appear in browser storage: `token_store.dart`
 /// deliberately keeps web sessions in memory only, because a Supabase refresh
