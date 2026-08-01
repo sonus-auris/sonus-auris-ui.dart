@@ -147,7 +147,30 @@ export async function openConsole(
       ),
     storage: () => page.evaluate(READ_BROWSER_STORAGE),
     close: () => context.close().catch(() => {}),
+
+    /// Flutter web paints to canvas; with semantics on it exposes the focused
+    /// text field as a real `<input>` and each button as a labelled node.
+    /// Typing here goes through Flutter's own input handling, so the app only
+    /// reacts if it genuinely received the text.
+    fillEmail: async (value) => {
+      const field = page
+        .locator('input[data-semantics-role="text-field"]')
+        .first();
+      await field.waitFor({ state: 'attached', timeout: 30_000 });
+      await field.fill(value);
+    },
+    button: (label) =>
+      page.locator('flt-semantics[role="button"]', { hasText: label }).first(),
   };
+}
+
+/// Reads the `PendingMagicLink` record the app persisted, or null. The value is
+/// JSON-encoded by `shared_preferences` and is itself JSON.
+export function readPendingRecord(storage) {
+  const key = keysEndingWith(storage, PENDING_AUTH_SUFFIX)[0];
+  if (!key) return null;
+  const raw = storage.local[key] ?? storage.session[key];
+  return JSON.parse(JSON.parse(raw));
 }
 
 /// Every stored key whose name ends with [suffix], across both web stores.
