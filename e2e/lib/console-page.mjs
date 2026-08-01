@@ -17,6 +17,10 @@ import {
 export const PENDING_AUTH_SUFFIX = 'sonus.console.pendingAuth.v1';
 export const DEVICE_ID_SUFFIX = 'sonus.console.deviceId';
 
+/// How long to wait for the app to paint a given piece of text. Sized for a
+/// cold CanvasKit boot on a contended CI runner, not the warm local case.
+export const BOOT_TIMEOUT_MS = 90_000;
+
 /// `shared_preferences` stores each value JSON-encoded, so a Dart `String`
 /// lands in `localStorage` as a JSON *string literal* — double-encoded once
 /// the payload is itself JSON. Seeds have to match or the plugin throws.
