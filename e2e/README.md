@@ -16,6 +16,32 @@ field** at both desktop and phone viewports), confirm the magic-link/new-account
 copy, and verify nothing throws during boot. Each run drops desktop and mobile
 screenshots in `artifacts/`.
 
+## Auth guarantees (`playwright.auth.test.mjs`)
+
+A second Playwright suite drives the **auth surface** rather than just boot. It
+opens a fresh browser context per case — its own storage, its own start URL —
+and pins the invariants that exist only on the client:
+
+| Assertion | Guards |
+| --- | --- |
+| Typing an email and submitting persists a PKCE verifier but **no token** | `token_store.dart` keeps web sessions in memory; browser storage is script-readable |
+| Legacy session keys planted in `localStorage` are purged at boot | the same in-memory guarantee, from the other direction |
+| No `localStorage` / `sessionStorage` / IndexedDB entry ever looks like a session | ditto |
+| A `?code=…` callback the browser never requested is refused, and the code is scrubbed from the URL | PKCE pending-link binding in `console_controller.dart` |
+| A `#access_token=…&refresh_token=…` callback is refused, never adopted | implicit-flow session fixation |
+| A pending link older than 15 minutes is rejected **and cleared**, while an otherwise identical 1-minute-old one reaches the exchange | the expiry window itself — the pair isolates it from the redirect binding |
+| Unreadable pending state is dropped rather than surfaced as an internal error | hostile/corrupt browser storage |
+| An `?error_description=…` callback is reported without echoing its text | reflecting attacker-controlled text |
+
+This suite is hermetic: the bundle is built **without** `SONUS_SUPABASE_*`
+defines, so every flow runs client-side and stops at the key-policy guard —
+which is downstream of all the decisions under test. No Supabase project, no
+network, nothing to skip.
+
+```sh
+npm run test:auth
+```
+
 ## Run locally
 
 ```sh
