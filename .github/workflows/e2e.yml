@@ -53,13 +53,25 @@ jobs:
         working-directory: e2e
         run: npx playwright install --with-deps chromium
 
-      - name: Puppeteer + Playwright smokes
+      - name: Boot smokes (Puppeteer + Playwright)
+        id: smokes
         working-directory: e2e
-        run: npm test
+        timeout-minutes: 10
+        run: |
+          npm run test:puppeteer
+          npm run test:playwright
+
+      # Runs even when the smokes fail so one report covers both layers.
+      - name: Passwordless auth guarantees (Playwright)
+        if: always() && steps.smokes.outcome != 'skipped'
+        working-directory: e2e
+        timeout-minutes: 10
+        run: npm run test:auth
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: e2e-screenshots
           path: e2e/artifacts/*.png
+          if-no-files-found: warn
           retention-days: 7
