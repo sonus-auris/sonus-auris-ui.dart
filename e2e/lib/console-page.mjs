@@ -82,9 +82,16 @@ export async function openConsole(
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
   if (seedLocalStorage) {
+    // Runs before any app script. `__REDIRECT_URL__` is resolved in-page so a
+    // seeded record can carry the exact callback URL the app derives from
+    // `Uri.base` (origin + path, no query/fragment) whatever port we bound to.
     await page.addInitScript((entries) => {
+      const redirect = window.location.origin + window.location.pathname;
       for (const [key, value] of Object.entries(entries)) {
-        window.localStorage.setItem(key, value);
+        window.localStorage.setItem(
+          key,
+          value.split('__REDIRECT_URL__').join(redirect),
+        );
       }
     }, seedLocalStorage);
   }
