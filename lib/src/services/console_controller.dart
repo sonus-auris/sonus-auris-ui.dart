@@ -660,13 +660,21 @@ class ConsoleController extends ChangeNotifier {
     }
   }
 
-  Future<void> _expireSession() async {
-    await _clearSession();
+  /// Drops everything loaded under an authenticated session. Kept separate from
+  /// [_clearSession] so a phase downgrade can discard account-scoped data
+  /// without throwing away the first-factor session the user still needs to
+  /// finish verifying.
+  void _dropAccountData() {
     _deviceList = const [];
     _events_ = const [];
-    _factors = const [];
     _entitlement = Entitlement.free;
     _lockedDeviceIds = const {};
+  }
+
+  Future<void> _expireSession() async {
+    await _clearSession();
+    _dropAccountData();
+    _factors = const [];
     _setPhase(AuthPhase.signedOut);
   }
 
