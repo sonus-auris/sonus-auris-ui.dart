@@ -328,11 +328,8 @@ class ConsoleController extends ChangeNotifier {
     }
     await _clearSession();
     await _store.clearPendingMagicLink();
-    _deviceList = const [];
-    _events_ = const [];
+    _dropAccountData();
     _factors = const [];
-    _entitlement = Entitlement.free;
-    _lockedDeviceIds = const {};
     _pendingEmail = '';
     _message = 'Signed out.';
     _setPhase(AuthPhase.signedOut);
