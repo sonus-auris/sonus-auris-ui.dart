@@ -369,6 +369,45 @@ describe('pending magic-link expiry is enforced', () => {
 });
 
 describe('browser storage carries no credentials', () => {
+  test('a session left in browser storage is purged at boot', async () => {
+    // `PrefsTokenStore` keeps web sessions in memory and actively purges any
+    // session written by an older build. Planting those keys and watching them
+    // disappear pins that behaviour: a store that persisted sessions again
+    // would have to drop this purge to avoid deleting its own writes.
+    const stale = {
+      [`flutter.${FORBIDDEN_SESSION_SUFFIXES[0]}`]: JSON.stringify(
+        'stale.access.token',
+      ),
+      [`flutter.${FORBIDDEN_SESSION_SUFFIXES[1]}`]: JSON.stringify(
+        'stale-refresh-token',
+      ),
+      [`flutter.${FORBIDDEN_SESSION_SUFFIXES[2]}`]: JSON.stringify(
+        '2099-01-01T00:00:00Z',
+      ),
+      [`flutter.${FORBIDDEN_SESSION_SUFFIXES[3]}`]: JSON.stringify('user-1'),
+      [`flutter.${FORBIDDEN_SESSION_SUFFIXES[4]}`]:
+        JSON.stringify('stale@example.test'),
+    };
+    const app = await openConsole(browser, server.url, {
+      seedLocalStorage: stale,
+    });
+    try {
+      const text = await app.waitForText(/Email me a code/i);
+
+      // The stale session must neither survive nor sign anybody in.
+      assertStillSignedOut(text);
+      assertNoPersistedSession(await app.storage(), [
+        'stale.access.token',
+        'stale-refresh-token',
+        'stale@example.test',
+      ]);
+      assert.deepEqual(app.pageErrors, []);
+      assert.deepEqual(app.consoleErrors, []);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('only the non-secret install id and PKCE state may persist', async () => {
     const app = await openConsole(browser, server.url);
     try {
