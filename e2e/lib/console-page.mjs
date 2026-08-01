@@ -138,8 +138,10 @@ export async function openConsole(
     pageErrors,
     /// All aria-labelled text currently in the semantics tree.
     text: () => page.evaluate(READ_SEMANTICS_TEXT),
-    /// Polls the semantics tree until [pattern] shows up.
-    waitForText: (pattern, timeoutMs) =>
+    /// Polls the semantics tree until [pattern] shows up. The default budget is
+    /// generous because a cold CanvasKit boot on a loaded CI runner has been
+    /// seen to take ~20s, an order of magnitude over the warm case.
+    waitForText: (pattern, timeoutMs = BOOT_TIMEOUT_MS) =>
       waitForSemanticText(
         () => page.evaluate(READ_SEMANTICS_TEXT),
         pattern,
