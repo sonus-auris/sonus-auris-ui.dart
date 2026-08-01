@@ -288,7 +288,12 @@ class PrefsTokenStore implements TokenStore {
   @override
   Future<String> deviceInstallId() async {
     final prefs = await _p;
-    final existing = (prefs.getString(_kDeviceId) ?? '').trim();
+    String existing;
+    try {
+      existing = (prefs.getString(_kDeviceId) ?? '').trim();
+    } catch (_) {
+      existing = ''; // corrupt/hostile stored value: mint a fresh id below
+    }
     if (existing.isNotEmpty) {
       return existing;
     }
