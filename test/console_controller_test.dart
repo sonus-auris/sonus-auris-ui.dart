@@ -89,7 +89,8 @@ ConsoleController controllerWith({
   // Callers that need to change the account's factors mid-test (a factor
   // revoked from another session) own the list via [liveFactors]; otherwise the
   // mock keeps a private copy of [factors].
-  final factorState = liveFactors ?? factors.map(Map<String, Object?>.from).toList();
+  final factorState =
+      liveFactors ?? factors.map(Map<String, Object?>.from).toList();
   final client = MockClient((req) async {
     final path = req.url.path;
     requests?.add(path);
