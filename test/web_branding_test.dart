@@ -30,8 +30,11 @@ void main() {
       expect(title, isNotNull, reason: 'no <title> in the web shell');
       expect(title!.trim(), isNotEmpty);
       for (final scaffold in templateDefaults) {
-        expect(title, isNot(contains(scaffold)),
-            reason: '<title> still carries the Flutter template value');
+        expect(
+          title,
+          isNot(contains(scaffold)),
+          reason: '<title> still carries the Flutter template value',
+        );
       }
     });
 
@@ -41,8 +44,9 @@ void main() {
     });
 
     test('has a real meta description', () {
-      final match =
-          RegExp(r'<meta name="description" content="([^"]*)"').firstMatch(html);
+      final match = RegExp(
+        r'<meta name="description" content="([^"]*)"',
+      ).firstMatch(html);
       expect(match, isNotNull, reason: 'no meta description');
       final description = match!.group(1)!;
       expect(description.trim(), isNotEmpty);
@@ -54,8 +58,9 @@ void main() {
     late Map<String, Object?> manifest;
 
     setUpAll(() {
-      manifest = jsonDecode(File('web/manifest.json').readAsStringSync())
-          as Map<String, Object?>;
+      manifest =
+          jsonDecode(File('web/manifest.json').readAsStringSync())
+              as Map<String, Object?>;
     });
 
     test('name and short_name are human/branded, not the raw project id', () {
@@ -63,8 +68,11 @@ void main() {
         final value = manifest[key] as String?;
         expect(value, isNotNull, reason: 'manifest.$key missing');
         expect(value!.trim(), isNotEmpty);
-        expect(value, isNot(equals('sonus_auris_console')),
-            reason: 'manifest.$key is still the raw pubspec id');
+        expect(
+          value,
+          isNot(equals('sonus_auris_console')),
+          reason: 'manifest.$key is still the raw pubspec id',
+        );
       }
     });
 
@@ -80,8 +88,11 @@ void main() {
         final value = manifest[key] as String?;
         expect(value, isNotNull, reason: 'manifest.$key missing');
         // #0175C2 is the scaffold blue; the app ships the brand palette.
-        expect(value!.toUpperCase(), isNot(equals('#0175C2')),
-            reason: 'manifest.$key is still the Flutter template blue');
+        expect(
+          value!.toUpperCase(),
+          isNot(equals('#0175C2')),
+          reason: 'manifest.$key is still the Flutter template blue',
+        );
       }
     });
 
