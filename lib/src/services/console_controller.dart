@@ -212,7 +212,11 @@ class ConsoleController extends ChangeNotifier {
   }
 
   Future<bool> acceptMagicLink(Uri callback) async {
-    if (!_auth.isExpectedMagicLinkCallback(callback)) {
+    // On web the plain page URL arrives on the same channel as a real callback.
+    // Treat a URL with no sign-in material as "not mine" rather than reporting
+    // a malformed link, which otherwise greets every visitor with an error.
+    if (!_auth.isExpectedMagicLinkCallback(callback) ||
+        !_auth.hasMagicLinkPayload(callback)) {
       return false;
     }
     if (_authCallbackInProgress) {
