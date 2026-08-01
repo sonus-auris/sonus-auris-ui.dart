@@ -431,6 +431,83 @@ void main() {
     expect(controller.lockedDeviceIds, hasLength(1)); // 1 over the limit of 2
   });
 
+  test('losing the last verified factor drops out of the console', () async {
+    final liveFactors = <Map<String, Object?>>[
+      {'id': 'f1', 'factor_type': 'totp', 'status': 'verified'},
+    ];
+    final controller = controllerWith(
+      liveFactors: liveFactors,
+      devices: [
+        {
+          'user_id': 'user-1',
+          'device_id': 'phone-1',
+          'display_name': 'Pixel',
+          'platform': 'android',
+          'role': 'recorder',
+          'last_seen_at': '2026-07-17T00:00:00Z',
+          'created_at': '2026-07-01T00:00:00Z',
+        },
+      ],
+      store: FakeTokenStore(
+        SupabaseSession(
+          accessToken: token(aal: 'aal2'),
+          refreshToken: 'r',
+          expiresAtUtc: DateTime.now().toUtc().add(const Duration(hours: 1)),
+          userId: 'user-1',
+          email: 'a@example.test',
+        ),
+      ),
+    );
+
+    await controller.bootstrap();
+    expect(controller.phase, AuthPhase.signedIn);
+    expect(controller.devices, isNotEmpty);
+
+    // Another session (or an admin) unenrolls the only verified factor. The
+    // access token is still aal2, so nothing but the factor list reveals it.
+    liveFactors.clear();
+    await controller.refreshFactors();
+
+    expect(controller.phase, AuthPhase.mfaEnrollmentRequired);
+    expect(controller.isSignedIn, isFalse);
+    expect(controller.devices, isEmpty, reason: 'account data must be dropped');
+    expect(controller.events, isEmpty);
+    expect(controller.entitlement.deviceLimit, kFreeTierDeviceLimit);
+  });
+
+  test('refreshFactors keeps a still-valid session in the console', () async {
+    final liveFactors = <Map<String, Object?>>[
+      {'id': 'f1', 'factor_type': 'totp', 'status': 'verified'},
+    ];
+    final controller = controllerWith(
+      liveFactors: liveFactors,
+      store: FakeTokenStore(
+        SupabaseSession(
+          accessToken: token(aal: 'aal2'),
+          refreshToken: 'r',
+          expiresAtUtc: DateTime.now().toUtc().add(const Duration(hours: 1)),
+          userId: 'user-1',
+          email: 'a@example.test',
+        ),
+      ),
+    );
+
+    await controller.bootstrap();
+    expect(controller.phase, AuthPhase.signedIn);
+
+    // Adding a second factor must not knock the user out of the console.
+    liveFactors.add({
+      'id': 'f2',
+      'factor_type': 'phone',
+      'status': 'verified',
+      'phone': '+15551234567',
+    });
+    await controller.refreshFactors();
+
+    expect(controller.phase, AuthPhase.signedIn);
+    expect(controller.factors, hasLength(2));
+  });
+
   test('sign-out returns to the signedOut phase and clears data', () async {
     final controller = controllerWith();
     await controller.bootstrap();
