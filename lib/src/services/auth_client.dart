@@ -115,6 +115,42 @@ class AuthClient {
         _samePort(callback, expected);
   }
 
+  /// Query/fragment keys that mean a URL is actually a sign-in callback.
+  static const _magicLinkKeys = {
+    'code',
+    'error',
+    'error_code',
+    'error_description',
+    'access_token',
+    'refresh_token',
+    'token_hash',
+  };
+
+  /// Whether [callback] carries any magic-link material at all.
+  ///
+  /// On web the ordinary page URL is delivered through the same deep-link
+  /// channel as a real callback, so without this check every plain visit to the
+  /// console is parsed as a malformed callback and greets the user with a
+  /// sign-in error. Anything carrying a recognised key — including the
+  /// deliberately-refused implicit `access_token` form — still goes through the
+  /// full validation in [authorizationCodeFromCallback].
+  bool hasMagicLinkPayload(Uri callback) {
+    if (callback.queryParametersAll.keys.any(_magicLinkKeys.contains)) {
+      return true;
+    }
+    if (callback.fragment.isEmpty) {
+      return false;
+    }
+    try {
+      return Uri.splitQueryString(
+        callback.fragment,
+      ).keys.any(_magicLinkKeys.contains);
+    } on FormatException {
+      // An opaque fragment (a client-side route, say) is not a callback.
+      return false;
+    }
+  }
+
   String authorizationCodeFromCallback(Uri callback) {
     if (!isExpectedMagicLinkCallback(callback)) {
       throw const FormatException(
