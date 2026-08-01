@@ -51,15 +51,19 @@ flutter build web --release
 cd e2e
 npm ci
 npx playwright install --with-deps chromium   # one-time browser download
-npm test                 # both drivers
-npm run test:playwright  # just Playwright
-npm run test:puppeteer   # just Puppeteer
+npm test                 # every suite
+npm run test:playwright  # just the Playwright boot smoke
+npm run test:puppeteer   # just the Puppeteer boot smoke
+npm run test:auth        # just the auth guarantees
 ```
 
 ## CI
 
-`.github/workflows/e2e.yml` builds the web bundle, installs Chromium once, and
-runs both suites, uploading `artifacts/` (screenshots) on completion.
+`.github/workflows/e2e.yml` builds the web bundle, installs Chromium once, then
+runs the boot smokes and the auth guarantees as separate steps (the auth step
+runs even if the smokes fail, so one report covers both), uploading
+`artifacts/` (screenshots) on completion. `.github/workflows/ci.yml` runs the
+same suites via `npm test` alongside `flutter analyze` / `flutter test`.
 
 ## Running on the cluster's browser runners
 
