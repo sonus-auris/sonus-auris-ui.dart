@@ -411,7 +411,21 @@ class ConsoleController extends ChangeNotifier {
         _phase != AuthPhase.mfaEnrollmentRequired) {
       return;
     }
-    await _refreshMfaState();
+    final nextPhase = await _refreshMfaState();
+    // `_refreshMfaState` returns the only safe state for the current token, and
+    // every other caller acts on it. Adopt it here too whenever it is a
+    // downgrade: if the last verified factor disappears (removed from another
+    // session, or revoked by an admin) the console must leave the signed-in
+    // surface instead of continuing to stream account-scoped devices/events.
+    // Upgrades still go through `_enterConsole`, which re-checks aal2.
+    if (_phase == AuthPhase.signedIn && nextPhase != AuthPhase.signedIn) {
+      _dropAccountData();
+      _message =
+          'Two-factor verification is required again before accessing your '
+          'account.';
+      _setPhase(nextPhase);
+      return;
+    }
     notifyListeners();
   }
 
