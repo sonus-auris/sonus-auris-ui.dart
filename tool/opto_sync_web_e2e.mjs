@@ -119,6 +119,36 @@ async function wakeWorker(page) {
   });
 }
 
+async function wakeWorkerTwice(page) {
+  return page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration(
+      '/__opto-sync__/',
+    );
+    const target =
+      registration?.active ??
+      registration?.waiting ??
+      registration?.installing;
+    if (!target) throw new Error('no active opto-sync worker');
+
+    const wake = () => {
+      const channel = new MessageChannel();
+      return new Promise((resolveWake, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error('service worker response timeout')),
+          10_000,
+        );
+        channel.port1.onmessage = (event) => {
+          clearTimeout(timeout);
+          resolveWake(event.data);
+        };
+        target.postMessage({ type: 'opto-sync:sync' }, [channel.port2]);
+      });
+    };
+
+    return Promise.all([wake(), wake()]);
+  });
+}
+
 async function readCycles(page) {
   return page.evaluate(async () => {
     const database = await new Promise((resolveDatabase, reject) => {
@@ -277,15 +307,21 @@ test(
       await registerWorker(second),
       `${origin}/__opto-sync__/`,
     );
-    const [fromFirst, fromSecond] = await Promise.all([
-      wakeWorker(first),
-      wakeWorker(second),
-    ]);
+    const [fromFirst, concurrentFromFirst] = await wakeWorkerTwice(first);
     assert.equal(fromFirst.ok, true);
-    assert.equal(fromSecond.ok, true);
+    assert.equal(concurrentFromFirst.ok, true);
     assert.equal(fromFirst.result.pushedMutations, 1);
-    assert.equal(fromSecond.result.pushedMutations, 1);
+    assert.equal(concurrentFromFirst.result.pushedMutations, 1);
+    assert.equal(
+      concurrentFromFirst.result.workerInstance,
+      fromFirst.result.workerInstance,
+    );
     assert.equal(await readCycles(first), 1);
+
+    const fromSecond = await wakeWorker(second);
+    assert.equal(fromSecond.ok, true);
+    assert.equal(fromSecond.result.pushedMutations, 2);
+    assert.equal(await readCycles(second), 2);
 
     const cdp = await context.newCDPSession(first);
     const registrationIdPromise = new Promise((resolveId, reject) => {
@@ -314,7 +350,7 @@ test(
       tag: 'opto-sync:background',
       lastChance: false,
     });
-    await waitForCycles(second, 2);
+    await waitForCycles(second, 3);
 
     const stoppedPromise = new Promise((resolveStopped, reject) => {
       const timeout = setTimeout(
@@ -342,12 +378,12 @@ test(
 
     const afterRestart = await wakeWorker(second);
     assert.equal(afterRestart.ok, true);
-    assert.equal(afterRestart.result.pushedMutations, 3);
+    assert.equal(afterRestart.result.pushedMutations, 4);
     assert.notEqual(
       afterRestart.result.workerInstance,
       fromFirst.result.workerInstance,
     );
-    assert.equal(await readCycles(first), 3);
+    assert.equal(await readCycles(first), 4);
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(fatalConsole, []);
     await cdp.detach();
