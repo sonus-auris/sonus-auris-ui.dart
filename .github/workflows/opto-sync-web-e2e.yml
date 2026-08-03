@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OPTO_SYNC_CLIENT_SHA: d5339b5c0213c760c219c7f6df1652e30b703ba6
+  OPTO_SYNC_CLIENT_SHA: 84085bdacdb0b3ee3d039ac78023f1e69ffd086e
 
 jobs:
   chromium-real-app:
@@ -72,4 +72,3 @@ jobs:
           OPTO_SYNC_EXPECTED_TITLES: Sonus Auris Console
           OPTO_SYNC_REQUIRE_BROWSER: '1'
         run: node --test app/tool/opto_sync_web_e2e.mjs
-
