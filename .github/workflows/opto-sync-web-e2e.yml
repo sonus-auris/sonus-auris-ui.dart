@@ -1,0 +1,74 @@
+name: opto-sync real-app web E2E
+
+on:
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'web/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'tool/opto_sync_web_e2e.mjs'
+      - '.github/workflows/opto-sync-web-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opto-sync-web-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OPTO_SYNC_CLIENT_SHA: 84085bdacdb0b3ee3d039ac78023f1e69ffd086e
+
+jobs:
+  chromium-real-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the real Flutter web app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check out the exact hardened opto-sync SDK
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: opto-sync/opto-sync-clients
+          ref: ${{ env.OPTO_SYNC_CLIENT_SHA }}
+          path: opto-sync-clients
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.16.0'
+          cache: npm
+          cache-dependency-path: |
+            opto-sync-clients/syncer.c/bindings/typescript/package-lock.json
+            opto-sync-clients/clients/ts/package-lock.json
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.44.2
+          cache: true
+      - name: Build the real production Flutter web app
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build web --release --no-pub
+      - name: Build the immutable native/browser SDK
+        run: |
+          set -euo pipefail
+          (cd opto-sync-clients/syncer.c/bindings/typescript && npm ci)
+          (cd opto-sync-clients/clients/ts && npm ci && npm run build)
+      - name: Install real Chromium
+        working-directory: opto-sync-clients/clients/ts
+        run: npx playwright install --with-deps chromium
+      - name: Test two real app tabs, background sync, termination, and restart
+        env:
+          OPTO_SYNC_APP_WEB_ROOT: ${{ github.workspace }}/app/build/web
+          OPTO_SYNC_TS_ROOT: ${{ github.workspace }}/opto-sync-clients/clients/ts
+          OPTO_SYNC_EXPECTED_TITLES: Sonus Auris Console
+          OPTO_SYNC_REQUIRE_BROWSER: '1'
+        run: node --test app/tool/opto_sync_web_e2e.mjs
