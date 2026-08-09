@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **Deprecated.** This Flutter console and its Git history now live in
+> [`sonus-auris-flutter.dart/apps/console`](https://github.com/sonus-auris/sonus-auris-flutter.dart/tree/main/apps/console).
+> Do not open new work or releases from this repository. Use the canonical
+> Flutter repository for console development, CI, and deployment artifacts.
+
 # Sonus Auris console
 
 Flutter console for viewing and controlling Sonus Auris devices. It targets the
