@@ -2404,7 +2404,8 @@ class AppController implements MfaGateController {
         ? current.supabaseRefreshToken
         : session.refreshToken;
     final claims = decodeSupabaseJwtPayload(session.accessToken) ?? const {};
-    final sessionId = (claims['session_id'] as String? ?? '').trim();
+    final rawSessionId = claims['session_id'];
+    final sessionId = rawSessionId is String ? rawSessionId.trim() : '';
     final sameSession = sessionId.isNotEmpty
         ? sessionId == current.supabaseSessionId.trim()
         : current.supabaseSessionId.trim().isEmpty &&
