@@ -1284,27 +1284,35 @@ class AppController implements MfaGateController {
     requestUploadDrain();
   }
 
-  Future<void> deleteAccount() async {
+  Future<void> deleteAccount({required String confirmedEmail}) async {
     if (!_config.hasValue || !_secrets.hasValue) {
-      return;
+      const message = 'Account data is still loading. Try deletion again.';
+      _message.add(message);
+      throw StateError(message);
     }
     await _ensureFreshSupabaseToken();
     final config = _config.value;
     final secrets = _secrets.value;
     if (config.backendBaseUrl.trim().isEmpty) {
-      _message.add('Backend URL is required before deleting your account.');
-      return;
+      const message = 'Backend URL is required before deleting your account.';
+      _message.add(message);
+      throw StateError(message);
     }
     if (!secrets.hasSupabaseToken) {
-      _message.add('Sign in before deleting your account.');
-      return;
+      const message = 'Sign in before deleting your account.';
+      _message.add(message);
+      throw StateError(message);
     }
     try {
       if (_recorder.isRecording) {
         await stopRecording();
       }
       await _playback.stop();
-      await _backendClient.deleteAccount(config: config, secrets: secrets);
+      await _backendClient.deleteAccount(
+        config: config,
+        secrets: secrets,
+        confirmedEmail: confirmedEmail,
+      );
       await _segmentIndex.clearAll();
       _segments.add(const []);
       _pendingAlertEvents.clear();
@@ -1327,7 +1335,9 @@ class AppController implements MfaGateController {
       _accountGroup.add(null);
       _message.add('Account deleted and local data cleared.');
     } catch (error) {
-      _message.add(_describeError(error));
+      final message = _describeError(error);
+      _message.add(message);
+      throw StateError(message);
     }
   }
 
@@ -1767,6 +1777,7 @@ class AppController implements MfaGateController {
         config: _config.value,
         accessToken: token,
         friendlyName: friendlyName,
+        issuer: supabaseTotpIssuerForUrl(_config.value.supabaseUrl),
       );
     } catch (error) {
       _message.add(_describeError(error));
