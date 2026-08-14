@@ -1206,11 +1206,13 @@ class _SettingsPageState extends State<SettingsPage> {
           signedInEmail: viewModel.signedInEmail,
           isDeviceRegistered: viewModel.isDeviceRegistered,
           isAwaitingDeviceRegistration: viewModel.isAwaitingDeviceRegistration,
+          isRecording: viewModel.recorder.isRecording,
           supabaseUrlController: _supabaseUrlController,
           supabaseAnonKeyController: _supabaseAnonKeyController,
           onRequestCode: (email) => _requestCode(viewModel, email),
           onSubmitCode: (email, code) => _submitCode(viewModel, email, code),
-          onSignOut: widget.controller.signOutSupabase,
+          onSignOut: (keepRecording) =>
+              widget.controller.signOutSupabase(keepRecording: keepRecording),
         ),
         accountDeletionSection: viewModel.isSignedIn
             ? AccountDeletionSection(
@@ -2531,6 +2533,7 @@ class _AccountSection extends StatefulWidget {
     required this.signedInEmail,
     required this.isDeviceRegistered,
     required this.isAwaitingDeviceRegistration,
+    required this.isRecording,
     required this.supabaseUrlController,
     required this.supabaseAnonKeyController,
     required this.onRequestCode,
@@ -2548,7 +2551,8 @@ class _AccountSection extends StatefulWidget {
   final TextEditingController supabaseAnonKeyController;
   final Future<bool> Function(String email) onRequestCode;
   final Future<void> Function(String email, String code) onSubmitCode;
-  final Future<void> Function() onSignOut;
+  final bool isRecording;
+  final Future<void> Function(bool keepRecording) onSignOut;
 
   @override
   State<_AccountSection> createState() => _AccountSectionState();
@@ -2558,6 +2562,41 @@ class _AccountSectionState extends State<_AccountSection> {
   final _emailController = TextEditingController();
   final _codeController = TextEditingController();
   bool _busy = false;
+
+  Future<void> _confirmSignOut() async {
+    final keepRecording = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Sign out of Sonus Auris?'),
+        content: Text(
+          widget.isRecording
+              ? 'By default, signing out pauses recording. Sonus Auris will remember that capture was active and restart it immediately after your next phone or authenticator-verified sign-in. You can explicitly keep local recording active instead.'
+              : 'You will return to the sign-in screen.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          if (widget.isRecording)
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Keep recording and sign out'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(
+              widget.isRecording ? 'Stop recording and sign out' : 'Sign out',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (keepRecording == null || !mounted) {
+      return;
+    }
+    await _runAccountAction(() => widget.onSignOut(keepRecording));
+  }
 
   @override
   void dispose() {
@@ -2642,9 +2681,7 @@ class _AccountSectionState extends State<_AccountSection> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () => _runAccountAction(widget.onSignOut),
+                  onPressed: _busy ? null : _confirmSignOut,
                   icon: _busy
                       ? const SizedBox.square(
                           dimension: 18,
@@ -2673,7 +2710,7 @@ class _AccountSectionState extends State<_AccountSection> {
             TextButton(
               onPressed: _busy
                   ? null
-                  : () => _runAccountAction(widget.onSignOut),
+                  : () => _runAccountAction(() => widget.onSignOut(false)),
               child: const Text('Cancel and sign out'),
             ),
           ],
