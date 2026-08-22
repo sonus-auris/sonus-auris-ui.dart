@@ -4674,6 +4674,7 @@ class _StatusSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final recorder = viewModel.recorder;
+    final lifecycle = viewModel.captureLifecycle;
     // Drive the live bar from the *instantaneous* level (averageDb = the plugin's
     // amplitude.current), not peakDb (amplitude.max), which is monotonic
     // max-since-start and so latches at the top once you speak loudly once.
@@ -4684,7 +4685,7 @@ class _StatusSection extends StatelessWidget {
         : (viewModel.localWindowDuration.inSeconds / localCapacitySeconds)
               .clamp(0.0, 1.0);
     // Live capture takes the site's orange "REC" accent; idle stays muted green.
-    final statusColor = recorder.isRecording
+    final statusColor = lifecycle.isRecording
         ? SonusColors.orange500
         : theme.colorScheme.outline;
     final isHighQuality =
@@ -4706,7 +4707,7 @@ class _StatusSection extends StatelessWidget {
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Icon(
-                  recorder.isRecording ? Icons.mic : Icons.mic_off,
+                  lifecycle.isRecording ? Icons.mic : Icons.mic_off,
                   color: statusColor,
                 ),
               ),
@@ -4716,15 +4717,17 @@ class _StatusSection extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      recorder.isRecording ? 'Recording' : 'Stopped',
+                      lifecycle.label,
                       style: theme.textTheme.headlineSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      recorder.isRecording
+                      lifecycle.isRecording
                           ? _formatDuration(viewModel.activeRecordingDuration)
+                          : lifecycle.phase.name == 'failed'
+                          ? lifecycle.error ?? 'Capture failed safely.'
                           : '${viewModel.config.deviceRetentionHours} h local window',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
@@ -4810,21 +4813,19 @@ class _StatusSection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              // `viewModel.isStarting` spans the whole start flow — including the
-              // wait while the OS permission prompts load — so the button shows a
-              // spinner instead of looking unresponsive (recorder.isStarting only
-              // flips once the mic stream itself begins, after permissions).
-              if (viewModel.isStarting || recorder.isStarting)
-                const Row(
+              // Every capability comes from the formal lifecycle model. While
+              // an effect is in flight, no second command can race it.
+              if (lifecycle.isBusy)
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SonusGradientButton(
-                      label: 'Starting…',
+                      label: lifecycle.label,
                       icon: Icons.fiber_manual_record,
                       onPressed: null,
                     ),
-                    SizedBox(width: 10),
-                    SizedBox(
+                    const SizedBox(width: 10),
+                    const SizedBox(
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
@@ -4835,26 +4836,22 @@ class _StatusSection extends StatelessWidget {
                 SonusGradientButton(
                   label: 'Start',
                   icon: Icons.fiber_manual_record,
-                  onPressed: recorder.isRecording ? null : onStart,
+                  onPressed: lifecycle.canStart ? onStart : null,
                 ),
               OutlinedButton.icon(
-                onPressed: recorder.isRecording || recorder.isStarting
-                    ? onStop
-                    : null,
+                onPressed: lifecycle.canStop ? onStop : null,
                 icon: const Icon(Icons.stop),
                 label: const Text('Stop'),
               ),
               OutlinedButton.icon(
-                onPressed: recorder.isRecording || recorder.isStarting
-                    ? onRestart
-                    : null,
+                onPressed: lifecycle.canRestart ? onRestart : null,
                 icon: const Icon(Icons.refresh),
                 label: const Text('Restart'),
               ),
               // High-quality capture toggle. Speaks a spoken cue and, when
               // capture is live, re-opens the mic stream at the new sample rate.
               FilledButton.tonalIcon(
-                onPressed: onToggleHighQuality,
+                onPressed: lifecycle.isBusy ? null : onToggleHighQuality,
                 icon: Icon(
                   isHighQuality
                       ? Icons.high_quality

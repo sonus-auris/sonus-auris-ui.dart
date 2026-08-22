@@ -88,6 +88,7 @@ import '../services/voice_id/voice_profile_service.dart';
 import '../retention/local_retention_policy.dart';
 import '../platform/runtime_platform.dart';
 import 'authenticated_capture_policy.dart';
+import 'capture_lifecycle_machine.dart';
 import 'app_view_model.dart';
 import 'mfa_gate_controller.dart';
 import 'session_reauthentication_policy.dart';
@@ -317,14 +318,18 @@ class AppController implements MfaGateController {
             accountStatus: accountStatus,
           ),
         );
-    // Fold the init + starting flags into one slot (combineLatest is at its max
-    // arity of 9 below).
+    // Fold initialization and the authoritative capture lifecycle into one
+    // slot (combineLatest is at its max arity of 9 below).
     final lifecycle =
-        Rx.combineLatest2<bool, bool, ({bool isInitializing, bool isStarting})>(
+        Rx.combineLatest2<
+          bool,
+          CaptureLifecycleState,
+          ({bool isInitializing, CaptureLifecycleState capture})
+        >(
           _isInitializing,
-          _isStarting,
-          (isInitializing, isStarting) =>
-              (isInitializing: isInitializing, isStarting: isStarting),
+          _captureLifecycle,
+          (isInitializing, capture) =>
+              (isInitializing: isInitializing, capture: capture),
         );
     _viewModels =
         Rx.combineLatest9<
@@ -334,7 +339,7 @@ class AppController implements MfaGateController {
               RecorderSnapshot,
               PlaybackSnapshot,
               List<String>,
-              ({bool isInitializing, bool isStarting}),
+              ({bool isInitializing, CaptureLifecycleState capture}),
               ({bool isUploading, TransferGateStatus transfer}),
               ({
                 String? message,
@@ -372,7 +377,7 @@ class AppController implements MfaGateController {
                   playback: playback,
                   diagnosticEntries: diagnosticEntries,
                   isInitializing: lifecycleState.isInitializing,
-                  isStarting: lifecycleState.isStarting,
+                  captureLifecycle: lifecycleState.capture,
                   isUploading: uploadState.isUploading,
                   transferStatus: uploadState.transfer,
                   message: messageState.message,
@@ -524,9 +529,10 @@ class AppController implements MfaGateController {
       BehaviorSubject.seeded(const []);
   final BehaviorSubject<bool> _isInitializing = BehaviorSubject.seeded(true);
 
-  /// True while [startRecording] is in flight (permission prompts loading, mic
-  /// stream opening) so the UI can show a spinner instead of a frozen button.
-  final BehaviorSubject<bool> _isStarting = BehaviorSubject.seeded(false);
+  /// The only lifecycle authority for capture commands and asynchronous
+  /// recorder completions. The reducer validates every emitted state at runtime.
+  final BehaviorSubject<CaptureLifecycleState> _captureLifecycle =
+      BehaviorSubject.seeded(const CaptureLifecycleState.stopped());
   final BehaviorSubject<bool> _isUploading = BehaviorSubject.seeded(false);
   final BehaviorSubject<TransferGateStatus> _transfer = BehaviorSubject.seeded(
     const TransferGateStatus.unknown(),
@@ -548,6 +554,7 @@ class AppController implements MfaGateController {
   StreamSubscription<dynamic>? _detectionsSubscription;
   StreamSubscription<dynamic>? _uploadSubscription;
   StreamSubscription<String>? _resumeRequestsSubscription;
+  StreamSubscription<RecorderSnapshot>? _recorderLifecycleSubscription;
   StreamSubscription<DiagnosticEntry>? _diagnosticTelemetrySubscription;
   StreamSubscription<Uri>? _authLinkSubscription;
   StreamSubscription<DevicePresenceSnapshot>? _devicePresenceSubscription;
@@ -741,6 +748,12 @@ class AppController implements MfaGateController {
       (reason) => unawaited(_handleAutoResume(reason)),
       onError: (Object error) {
         _diagnostics.add('Auto-resume stream error: $error');
+      },
+    );
+    _recorderLifecycleSubscription = _recorder.snapshots.listen(
+      _onRecorderLifecycleSnapshot,
+      onError: (Object error) {
+        _diagnostics.add('Recorder lifecycle observation failed: $error');
       },
     );
     _uploadSubscription = _uploadRequests
@@ -1441,7 +1454,7 @@ class AppController implements MfaGateController {
   }) async {
     final shouldStop = _captureAuthPolicy.signedOut(
       isRecording: _recorder.isRecording,
-      isStarting: _isStarting.value,
+      isStarting: _captureLifecycle.value.isBusy,
       keepRecording: keepRecording,
     );
     await _persistCaptureAuthenticationPolicy();
@@ -3071,16 +3084,269 @@ class AppController implements MfaGateController {
     }
   }
 
-  Future<void> startRecording({bool scheduleInitiated = false}) async {
+  CaptureTransition _advanceCaptureLifecycle(CaptureLifecycleEvent event) {
+    final transition = reduceCaptureLifecycle(_captureLifecycle.value, event);
+    if (transition.applied && transition.state != _captureLifecycle.value) {
+      _captureLifecycle.add(transition.state);
+      _diagnostics.add(
+        'Capture lifecycle: ${transition.state.phase.name} '
+        '(generation ${transition.state.generation}).',
+      );
+    } else if (transition.disposition == CaptureTransitionDisposition.stale) {
+      _diagnostics.add(
+        'Ignored stale capture completion for generation '
+        '${event.generation}; active generation is '
+        '${_captureLifecycle.value.activeGeneration}.',
+      );
+    }
+    return transition;
+  }
+
+  void _onRecorderLifecycleSnapshot(RecorderSnapshot snapshot) {
+    final lifecycle = _captureLifecycle.value;
+    // Expected physical/model disagreement exists only while an authorized
+    // effect is in flight; its generation-bound completion resolves it.
+    if (lifecycle.isBusy || snapshot.isStarting) {
+      return;
+    }
+    if (snapshot.isRecording && !lifecycle.isRecording) {
+      _diagnostics.add(
+        'Observed microphone capture without lifecycle authority; '
+        'reconciling and stopping it.',
+      );
+      _advanceCaptureLifecycle(const CaptureLifecycleEvent.recordingObserved());
+      unawaited(_stopRecording(preserveAuthenticationResume: false));
+      return;
+    }
+    if (!snapshot.isRecording && lifecycle.isRecording) {
+      final reason = snapshot.error ?? 'microphone stream stopped unexpectedly';
+      _diagnostics.add(
+        'Observed stopped microphone while recording was intended: $reason.',
+      );
+      _advanceCaptureLifecycle(const CaptureLifecycleEvent.stoppedObserved());
+      unawaited(_handleAutoResume(reason));
+    }
+  }
+
+  bool _captureStartPrerequisitesAreMet() {
     if (!_captureAuthPolicy.mayRecord) {
       _message.add(
         'Sign in and complete phone or authenticator verification before starting recording.',
       );
-      return;
+      return false;
     }
     if (!hasValidRecordingConsent) {
       _message.add(
         'Accept the microphone recording disclosure before starting capture.',
+      );
+      return false;
+    }
+    return true;
+  }
+
+  Future<
+    ({String? backgroundError, Object? error, bool authenticationCancelled})
+  >
+  _startCaptureHardware() async {
+    String? backgroundError;
+    try {
+      backgroundError = await _backgroundCaptureService.start();
+      if (backgroundError != null) {
+        _diagnostics.add(backgroundError);
+      }
+      if (!_captureAuthPolicy.mayRecord) {
+        await _backgroundCaptureService.stop();
+        _diagnostics.add(
+          'Recorder start cancelled because authentication ended.',
+        );
+        return (
+          backgroundError: backgroundError,
+          error: null,
+          authenticationCancelled: true,
+        );
+      }
+      _diagnostics.add('Starting PCM microphone stream.');
+      await _recorder.start(_config.value);
+      if (!_recorder.isRecording) {
+        throw StateError(
+          'The microphone start operation completed without a live stream.',
+        );
+      }
+      if (!_captureAuthPolicy.mayRecord) {
+        await _recorder.stop();
+        await _backgroundCaptureService.stop();
+        _diagnostics.add(
+          'Recorder stopped because authentication ended during startup.',
+        );
+        return (
+          backgroundError: backgroundError,
+          error: null,
+          authenticationCancelled: true,
+        );
+      }
+      _intendRecording = true;
+      if (_captureAuthPolicy.resumePending) {
+        _captureAuthPolicy.resumedSuccessfully();
+        await _persistCaptureAuthenticationPolicy();
+      }
+      _diagnostics.add('PCM microphone stream started.');
+      _startCollisionMonitoring();
+      return (
+        backgroundError: backgroundError,
+        error: null,
+        authenticationCancelled: false,
+      );
+    } catch (error) {
+      _diagnostics.add('Recorder start failed: $error.');
+      try {
+        await _backgroundCaptureService.stop();
+      } catch (cleanupError) {
+        _diagnostics.add(
+          'Foreground service cleanup after start failure failed: '
+          '$cleanupError.',
+        );
+      }
+      return (
+        backgroundError: backgroundError,
+        error: error,
+        authenticationCancelled: false,
+      );
+    }
+  }
+
+  Future<Object?> _stopCaptureHardware({
+    required bool preserveAuthenticationResume,
+  }) async {
+    Object? firstError;
+    if (!preserveAuthenticationResume) {
+      try {
+        _captureAuthPolicy.stoppedExplicitly();
+        await _persistCaptureAuthenticationPolicy();
+      } catch (error) {
+        firstError ??= error;
+        _diagnostics.add('Persisting explicit capture stop failed: $error.');
+      }
+    }
+    _cancelPendingPauseResume();
+    _intendRecording = false;
+    try {
+      await _stopCollisionMonitoring();
+    } catch (error) {
+      firstError ??= error;
+      _diagnostics.add('Stopping collision monitoring failed: $error.');
+    }
+    try {
+      await _recorder.stop();
+      _diagnostics.add('PCM microphone stream stopped.');
+    } catch (error) {
+      firstError ??= error;
+      _diagnostics.add('Recorder stop failed: $error.');
+    }
+    try {
+      await _backgroundCaptureService.stop();
+    } catch (error) {
+      firstError ??= error;
+      _diagnostics.add('Foreground service stop failed: $error.');
+    }
+    return firstError;
+  }
+
+  Future<CaptureTransition> _executeStopEffect({
+    required int generation,
+    required bool preserveAuthenticationResume,
+    required bool announce,
+  }) async {
+    final error = await _stopCaptureHardware(
+      preserveAuthenticationResume: preserveAuthenticationResume,
+    );
+    final completed = _advanceCaptureLifecycle(
+      error == null
+          ? CaptureLifecycleEvent.effectSucceeded(generation)
+          : CaptureLifecycleEvent.effectFailed(generation, error),
+    );
+    if (announce) {
+      unawaited(_feedback.say('Recording stopped'));
+      _message.add(
+        error == null
+            ? 'Recording stopped.'
+            : 'Capture entered a controlled failure state after stop: $error',
+      );
+    }
+    return completed;
+  }
+
+  Future<bool> _executeStartEffect({
+    required int generation,
+    required bool announce,
+  }) async {
+    final result = await _startCaptureHardware();
+    if (result.authenticationCancelled) {
+      _advanceCaptureLifecycle(
+        CaptureLifecycleEvent.effectCancelled(generation),
+      );
+      _message.add('Recording start cancelled because authentication ended.');
+      return false;
+    }
+    if (result.error != null) {
+      _advanceCaptureLifecycle(
+        CaptureLifecycleEvent.effectFailed(generation, result.error!),
+      );
+      _message.add(result.error.toString());
+      return false;
+    }
+    final completed = _advanceCaptureLifecycle(
+      CaptureLifecycleEvent.effectSucceeded(generation),
+    );
+    if (!completed.applied || completed.state.phase != CapturePhase.recording) {
+      _diagnostics.add(
+        'Recorder start completed without recording lifecycle authority.',
+      );
+      return false;
+    }
+    if (announce) {
+      unawaited(_feedback.say('Recording started'));
+    }
+    _message.add(
+      result.backgroundError == null
+          ? 'Recording started.'
+          : 'Recording started locally. ${result.backgroundError}',
+    );
+    return true;
+  }
+
+  Future<bool> _executeTransitionToRecording(
+    CaptureTransition requested, {
+    required bool preserveAuthenticationResumeDuringCleanup,
+    required bool announceStarted,
+  }) async {
+    var current = requested;
+    final generation = requested.state.activeGeneration!;
+    if (current.effect == CaptureEffect.stopRecorder) {
+      current = await _executeStopEffect(
+        generation: generation,
+        preserveAuthenticationResume: preserveAuthenticationResumeDuringCleanup,
+        announce: false,
+      );
+    }
+    if (current.effect != CaptureEffect.startRecorder) {
+      return false;
+    }
+    return _executeStartEffect(
+      generation: generation,
+      announce: announceStarted,
+    );
+  }
+
+  Future<void> startRecording({bool scheduleInitiated = false}) async {
+    if (!_captureStartPrerequisitesAreMet()) {
+      return;
+    }
+    final requested = _advanceCaptureLifecycle(
+      const CaptureLifecycleEvent.startRequested(),
+    );
+    if (!requested.applied) {
+      _diagnostics.add(
+        'Start ignored in ${_captureLifecycle.value.phase.name}.',
       );
       return;
     }
@@ -3092,56 +3358,11 @@ class AppController implements MfaGateController {
     _scheduleStartedRecording = scheduleInitiated;
     _diagnostics.add('Start recording requested.');
     _consentRequest.add(null);
-    // Surface a busy state for the whole flow — the notification + microphone
-    // permission prompts can take a moment to appear, and the button should
-    // spin rather than look unresponsive while the user waits for them.
-    _isStarting.add(true);
-    try {
-      final backgroundError = await _backgroundCaptureService.start();
-      if (backgroundError != null) {
-        _diagnostics.add(backgroundError);
-      }
-      try {
-        if (!_captureAuthPolicy.mayRecord) {
-          await _backgroundCaptureService.stop();
-          _diagnostics.add(
-            'Recorder start cancelled because authentication ended.',
-          );
-          return;
-        }
-        _diagnostics.add('Starting PCM microphone stream.');
-        await _recorder.start(_config.value);
-        if (!_captureAuthPolicy.mayRecord) {
-          await _recorder.stop();
-          await _backgroundCaptureService.stop();
-          _diagnostics.add(
-            'Recorder stopped because authentication ended during startup.',
-          );
-          return;
-        }
-        // Capture is live: from here a dropped stream should be auto-resumed.
-        _intendRecording = true;
-        if (_captureAuthPolicy.resumePending) {
-          _captureAuthPolicy.resumedSuccessfully();
-          await _persistCaptureAuthenticationPolicy();
-        }
-        _diagnostics.add('PCM microphone stream started.');
-        _startCollisionMonitoring();
-        unawaited(_feedback.say('Recording started'));
-        _message.add(
-          backgroundError == null
-              ? 'Recording started.'
-              : 'Recording started locally. $backgroundError',
-        );
-      } catch (error) {
-        _diagnostics.add('Recorder start failed: $error.');
-        await _backgroundCaptureService.stop();
-        _message.add(error.toString());
-      }
-    } finally {
-      _isStarting.add(false);
-    }
-    // Recording is now (probably) live — pause context sources while we capture.
+    await _executeTransitionToRecording(
+      requested,
+      preserveAuthenticationResumeDuringCleanup: true,
+      announceStarted: true,
+    );
     await _updateContextTriggers();
   }
 
@@ -3151,31 +3372,20 @@ class AppController implements MfaGateController {
   Future<void> _stopRecording({
     required bool preserveAuthenticationResume,
   }) async {
-    if (!preserveAuthenticationResume) {
-      _captureAuthPolicy.stoppedExplicitly();
-      await _persistCaptureAuthenticationPolicy();
+    final requested = _advanceCaptureLifecycle(
+      const CaptureLifecycleEvent.stopRequested(),
+    );
+    if (!requested.applied) {
+      _diagnostics.add(
+        'Stop ignored in ${_captureLifecycle.value.phase.name}.',
+      );
+      return;
     }
     _diagnostics.add('Stop recording requested.');
-    // An explicit stop supersedes a pending pause auto-resume.
-    _cancelPendingPauseResume();
-    // Clear intent first so an in-flight resume request does not re-start us.
-    _intendRecording = false;
-    await _stopCollisionMonitoring();
-    Object? recorderError;
-    try {
-      await _recorder.stop();
-      _diagnostics.add('PCM microphone stream stopped.');
-    } catch (error) {
-      recorderError = error;
-      _diagnostics.add('Recorder stop failed: $error.');
-    } finally {
-      await _backgroundCaptureService.stop();
-    }
-    unawaited(_feedback.say('Recording stopped'));
-    _message.add(
-      recorderError == null
-          ? 'Recording stopped.'
-          : 'Foreground service stopped after recorder error: $recorderError',
+    await _executeStopEffect(
+      generation: requested.state.activeGeneration!,
+      preserveAuthenticationResume: preserveAuthenticationResume,
+      announce: true,
     );
     _diagnostics.add('Stop recording completed.');
     requestUploadDrain();
@@ -3195,9 +3405,25 @@ class AppController implements MfaGateController {
   /// callable from UI. A manual start or stop during the pause cancels the
   /// scheduled resume.
   Future<void> pauseRecordingFor(Duration duration) async {
-    _cancelPendingPauseResume();
-    if (_recorder.isRecording) {
-      await stopRecording();
+    if (duration <= Duration.zero) {
+      _message.add('Pause duration must be greater than zero.');
+      return;
+    }
+    final requested = _advanceCaptureLifecycle(
+      const CaptureLifecycleEvent.pauseRequested(),
+    );
+    if (!requested.applied) {
+      _message.add('Pause is available only while recording is active.');
+      return;
+    }
+    await _executeStopEffect(
+      generation: requested.state.activeGeneration!,
+      preserveAuthenticationResume: false,
+      announce: false,
+    );
+    if (_captureLifecycle.value.phase != CapturePhase.paused) {
+      _message.add('Recording could not enter the paused state.');
+      return;
     }
     final resumeAt = DateTime.now().toUtc().add(duration);
     _pauseResumeAtUtc = resumeAt;
@@ -3341,6 +3567,18 @@ class AppController implements MfaGateController {
   /// new capture profile. Speaks a "Restarting recording" cue unless [announce]
   /// is false (e.g. when a quality switch already announced the change).
   Future<void> restartRecording({bool announce = true}) async {
+    if (!_captureStartPrerequisitesAreMet()) {
+      return;
+    }
+    final requested = _advanceCaptureLifecycle(
+      const CaptureLifecycleEvent.restartRequested(),
+    );
+    if (!requested.applied) {
+      _diagnostics.add(
+        'Restart ignored in ${_captureLifecycle.value.phase.name}.',
+      );
+      return;
+    }
     _diagnostics.add('Restart recording requested.');
     if (announce) {
       await _feedback.say('Restarting recording', force: true);
@@ -3348,8 +3586,15 @@ class AppController implements MfaGateController {
     // Preserve schedule ownership across a restart (quality switch, fresh
     // segment) so a mid-window restart doesn't reclassify the session as manual.
     final wasScheduleOwned = _scheduleStartedRecording;
-    await stopRecording();
-    await startRecording(scheduleInitiated: wasScheduleOwned);
+    _cancelPendingPauseResume();
+    _scheduleStartedRecording = wasScheduleOwned;
+    _consentRequest.add(null);
+    await _executeTransitionToRecording(
+      requested,
+      preserveAuthenticationResumeDuringCleanup: false,
+      announceStarted: false,
+    );
+    await _updateContextTriggers();
   }
 
   /// Restarts capture after the recorder reports an interruption/stall it could
@@ -4157,6 +4402,7 @@ class AppController implements MfaGateController {
       _detectionsSubscription?.cancel() ?? Future<void>.value(),
       _uploadSubscription?.cancel() ?? Future<void>.value(),
       _resumeRequestsSubscription?.cancel() ?? Future<void>.value(),
+      _recorderLifecycleSubscription?.cancel() ?? Future<void>.value(),
       _transferConditionsSubscription?.cancel() ?? Future<void>.value(),
       _diagnosticTelemetrySubscription?.cancel() ?? Future<void>.value(),
       _authLinkSubscription?.cancel() ?? Future<void>.value(),
@@ -4206,7 +4452,7 @@ class AppController implements MfaGateController {
       _secrets.close(),
       _segments.close(),
       _isInitializing.close(),
-      _isStarting.close(),
+      _captureLifecycle.close(),
       _isUploading.close(),
       _transfer.close(),
       _message.close(),

@@ -13,6 +13,7 @@ import '../models/storage_estimate.dart';
 import '../models/supabase_session.dart';
 import '../models/transfer_gate_status.dart';
 import '../retention/local_retention_policy.dart';
+import 'capture_lifecycle_machine.dart';
 
 class AppViewModel {
   const AppViewModel({
@@ -25,7 +26,7 @@ class AppViewModel {
     required this.isInitializing,
     required this.isUploading,
     this.accountStatus = const AccountStatus(),
-    this.isStarting = false,
+    this.captureLifecycle = const CaptureLifecycleState.stopped(),
     this.transferStatus = const TransferGateStatus.unknown(),
     this.message,
     this.detections = const [],
@@ -42,10 +43,10 @@ class AppViewModel {
   final bool isUploading;
   final AccountStatus accountStatus;
 
-  /// True from the moment "Start" is tapped until capture is live (or fails) —
-  /// covers the wait while the OS permission prompts load, so the button can show
-  /// a spinner instead of looking frozen.
-  final bool isStarting;
+  /// The single lifecycle authority used for labels and control capabilities.
+  final CaptureLifecycleState captureLifecycle;
+
+  bool get isStarting => captureLifecycle.isStarting;
 
   /// Most recent acoustic-intelligence detections, newest first.
   final List<AcousticDetection> detections;

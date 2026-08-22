@@ -1,4 +1,5 @@
 import 'package:audio_dashcam/src/app/app_view_model.dart';
+import 'package:audio_dashcam/src/app/capture_lifecycle_machine.dart';
 import 'package:audio_dashcam/src/models/app_config.dart';
 import 'package:audio_dashcam/src/models/cloud_provider.dart';
 import 'package:audio_dashcam/src/models/cloud_secrets.dart';
@@ -91,6 +92,20 @@ void main() {
     expect(viewModel.permanentBytes, 4);
   });
 
+  test('derives capture controls from the authoritative lifecycle', () {
+    final starting = reduceCaptureLifecycle(
+      const CaptureLifecycleState.stopped(),
+      const CaptureLifecycleEvent.startRequested(),
+    ).state;
+    final viewModel = _viewModel(captureLifecycle: starting);
+
+    expect(viewModel.isStarting, isTrue);
+    expect(viewModel.captureLifecycle.isBusy, isTrue);
+    expect(viewModel.captureLifecycle.canStart, isFalse);
+    expect(viewModel.captureLifecycle.canStop, isFalse);
+    expect(viewModel.captureLifecycle.canRestart, isFalse);
+  });
+
   test('treats AAL1 as a pending first factor, not a signed-in account', () {
     const header = 'eyJhbGciOiJub25lIn0';
     const aal1 = '$header.eyJhYWwiOiJhYWwxIn0.signature';
@@ -118,6 +133,8 @@ AppViewModel _viewModel({
   CloudSecrets secrets = const CloudSecrets(),
   List<RecordingSegment> segments = const [],
   RecorderSnapshot recorder = const RecorderSnapshot.idle(),
+  CaptureLifecycleState captureLifecycle =
+      const CaptureLifecycleState.stopped(),
 }) {
   return AppViewModel(
     config: config,
@@ -128,5 +145,6 @@ AppViewModel _viewModel({
     diagnosticEntries: const [],
     isInitializing: false,
     isUploading: false,
+    captureLifecycle: captureLifecycle,
   );
 }

@@ -172,6 +172,7 @@ class _AccountDeletionSectionState extends State<AccountDeletionSection> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: const Text('Permanently delete this account?'),
           content: Text(
             'You confirmed ${widget.signedInEmail} and a fresh '
@@ -265,10 +266,16 @@ class _AccountDeletionSectionState extends State<AccountDeletionSection> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(Icons.delete_forever, color: theme.colorScheme.error),
                 const SizedBox(width: 10),
-                Text('Delete account', style: theme.textTheme.titleMedium),
+                Expanded(
+                  child: Text(
+                    'Delete account',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 8),
@@ -296,6 +303,7 @@ class _AccountDeletionSectionState extends State<AccountDeletionSection> {
               DropdownButtonFormField<String>(
                 key: const ValueKey('account-deletion-factor-field'),
                 initialValue: _selectedFactorId,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Verified second factor',
                 ),
@@ -303,7 +311,11 @@ class _AccountDeletionSectionState extends State<AccountDeletionSection> {
                   for (final item in _factors)
                     DropdownMenuItem(
                       value: item.id,
-                      child: Text(_factorLabel(item)),
+                      child: Text(
+                        _factorLabel(item),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                 ],
                 onChanged: _busy
@@ -315,16 +327,25 @@ class _AccountDeletionSectionState extends State<AccountDeletionSection> {
                       }),
               ),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
+            OutlinedButton(
               key: const ValueKey('account-deletion-challenge-button'),
               onPressed: _busy || _loading || _factors.isEmpty
                   ? null
                   : _beginChallenge,
-              icon: const Icon(Icons.verified_user_outlined),
-              label: Text(
-                factor?.isPhone == true
-                    ? 'Send phone verification code'
-                    : 'Start authenticator verification',
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.verified_user_outlined),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      factor?.isPhone == true
+                          ? 'Send phone verification code'
+                          : 'Start authenticator verification',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
               ),
             ),
             if (_challengeId != null) ...[
@@ -341,20 +362,32 @@ class _AccountDeletionSectionState extends State<AccountDeletionSection> {
                 ),
               ),
               const SizedBox(height: 12),
-              FilledButton.icon(
+              FilledButton(
                 key: const ValueKey('account-deletion-review-button'),
                 onPressed: _busy ? null : _verifyAndReviewDeletion,
                 style: FilledButton.styleFrom(
                   backgroundColor: theme.colorScheme.error,
                   foregroundColor: theme.colorScheme.onError,
                 ),
-                icon: _busy
-                    ? const SizedBox.square(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (_busy)
+                      const SizedBox.square(
                         dimension: 18,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.delete_forever),
-                label: const Text('Verify and review deletion'),
+                    else
+                      const Icon(Icons.delete_forever),
+                    const SizedBox(width: 8),
+                    const Flexible(
+                      child: Text(
+                        'Verify and review deletion',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
             if (_error != null) ...[

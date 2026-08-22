@@ -6,6 +6,31 @@ tracked in DEN-565 will eventually discover `fm.toml`, execute the selected
 backend, normalize ITF traces, and replay them through language adapters. The
 product model remains next to the Dart implementation it describes.
 
+## Capture lifecycle control model
+
+`capture_lifecycle.qnt` independently specifies the microphone control protocol
+implemented by `lib/src/app/capture_lifecycle_machine.dart`. Its stable states
+are `stopped`, `recording`, `paused`, and `failed`; `starting`, `stopping`, and
+`restarting` are transitional states with exactly one active operation
+generation and one awaited side effect.
+
+The aggregate invariant `capture_lifecycle_safety` checks that:
+
+1. stable states never retain asynchronous authority or pending effects;
+2. transitional states always have exactly one current generation, operation,
+   and effect;
+3. phases agree with their operation/effect combinations;
+4. failure is explicit and confined to the recoverable `failed` state;
+5. restart uses one generation across its stop and start stages; and
+6. a late completion without current authority is a stuttering step.
+
+The Quint model bounds operation generations to three. The production reducer
+uses monotonically increasing Dart integers and checks the same structural
+invariants before and after every transition. The Dart test performs explicit
+bounded state-space exploration against the production reducer, including
+current, stale, and future completions, cancellations, failures, rejected
+inputs, and recovery observations.
+
 ## First model: encrypted segment lifecycle
 
 `segment_lifecycle.qnt` models one rolling audio segment through:
@@ -106,6 +131,7 @@ QUINT_PACKAGE='@informalsystems/quint@0.32.0'
 
 npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/segment_lifecycle.qnt
 npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/segment_lifecycle_test.qnt
+npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/capture_lifecycle.qnt
 npx --yes --package="$QUINT_PACKAGE" quint test \
   formal/segment_lifecycle_test.qnt \
   --main=segment_lifecycle_test \
@@ -122,6 +148,17 @@ npx --yes --package="$QUINT_PACKAGE" quint run \
     retry_generation_reached \
     retention_tombstone_reached \
     unbacked_retention_failure_reached
+npx --yes --package="$QUINT_PACKAGE" quint run \
+  formal/capture_lifecycle.qnt \
+  --main=capture_lifecycle \
+  --max-samples=10000 \
+  --max-steps=20 \
+  --invariant=capture_lifecycle_safety \
+  --witnesses \
+    recording_reached \
+    paused_reached \
+    failed_reached \
+    two_stage_restart_reached
 ```
 
 Java 17 or newer is required for bounded `quint verify`.

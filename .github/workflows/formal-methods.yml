@@ -7,6 +7,10 @@ on:
       - 'formal/**'
       - 'lib/src/models/recording_segment.dart'
       - 'lib/src/app/app_controller.dart'
+      - 'lib/src/app/app_view_model.dart'
+      - 'lib/src/app/capture_lifecycle_machine.dart'
+      - 'lib/main.dart'
+      - 'test/capture_lifecycle_machine_test.dart'
       - 'lib/src/services/segment_index.dart'
       - 'lib/src/services/s3_storage_client.dart'
       - 'lib/src/services/sound_recorder_backend_client.dart'
@@ -18,6 +22,10 @@ on:
       - 'formal/**'
       - 'lib/src/models/recording_segment.dart'
       - 'lib/src/app/app_controller.dart'
+      - 'lib/src/app/app_view_model.dart'
+      - 'lib/src/app/capture_lifecycle_machine.dart'
+      - 'lib/main.dart'
+      - 'test/capture_lifecycle_machine_test.dart'
       - 'lib/src/services/segment_index.dart'
       - 'lib/src/services/s3_storage_client.dart'
       - 'lib/src/services/sound_recorder_backend_client.dart'
@@ -70,6 +78,8 @@ jobs:
             2>&1 | tee .formal-artifacts/typecheck/segment-lifecycle.log || status=$?
           npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/segment_lifecycle_test.qnt \
             2>&1 | tee .formal-artifacts/typecheck/segment-lifecycle-test.log || status=$?
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/capture_lifecycle.qnt \
+            2>&1 | tee .formal-artifacts/typecheck/capture-lifecycle.log || status=$?
           exit "$status"
 
       - name: Run deterministic state-machine traces
@@ -114,6 +124,23 @@ jobs:
             --out-itf='.formal-artifacts/mbt/segment-lifecycle-{seq}.itf.json' \
             2>&1 | tee .formal-artifacts/mbt/quint-run.log
 
+      - name: Check capture lifecycle invariants and reachability
+        run: |
+          mkdir -p .formal-artifacts/capture-lifecycle
+          set -o pipefail
+          npx --yes --package="$QUINT_PACKAGE" quint run \
+            formal/capture_lifecycle.qnt \
+            --main=capture_lifecycle \
+            --max-samples=10000 \
+            --max-steps=20 \
+            --invariant=capture_lifecycle_safety \
+            --witnesses \
+              recording_reached \
+              paused_reached \
+              failed_reached \
+              two_stage_restart_reached \
+            2>&1 | tee .formal-artifacts/capture-lifecycle/quint-run.log
+
       - name: Install Java for bounded verification
         if: github.event_name != 'pull_request'
         uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
@@ -133,6 +160,13 @@ jobs:
             --invariant=segment_lifecycle_safety \
             --out-itf='.formal-artifacts/verify/counterexample-{seq}.itf.json' \
             2>&1 | tee .formal-artifacts/verify/quint-verify.log
+          npx --yes --package="$QUINT_PACKAGE" quint verify \
+            formal/capture_lifecycle.qnt \
+            --main=capture_lifecycle \
+            --max-steps=10 \
+            --invariant=capture_lifecycle_safety \
+            --out-itf='.formal-artifacts/verify/capture-counterexample-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/verify/capture-quint-verify.log
 
       - name: Record verification inputs
         if: always()
@@ -148,6 +182,7 @@ jobs:
             printf 'plaintext_retention_hours=100\n'
             sha256sum \
               formal/fm.toml \
+              formal/capture_lifecycle.qnt \
               formal/segment_lifecycle.qnt \
               formal/segment_lifecycle_test.qnt \
               formal/retention_journal_model.py \
