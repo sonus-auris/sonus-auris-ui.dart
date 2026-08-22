@@ -12,6 +12,7 @@ import '../models/app_config.dart';
 import '../models/cloud_provider.dart';
 import '../models/cloud_secrets.dart';
 import '../models/recording_segment.dart';
+import 'backend_version_contract.dart';
 import 'crypto/segment_encryptor.dart';
 import 'spectral_sidecar.dart';
 
@@ -95,9 +96,22 @@ class SoundRecorderBackendClient {
     http.Client? httpClient,
     this.requestTimeout = const Duration(seconds: 45),
     this._encryptor,
-  }) : _httpClient = httpClient ?? http.Client();
+    bool? enforceVersionContract,
+  }) {
+    final rawClient = httpClient ?? http.Client();
+    _transferHttpClient = rawClient;
+    _enforceVersionContract = enforceVersionContract ?? httpClient == null;
+    _httpClient = BackendContractHttpClient(
+      rawClient,
+      enforce: _enforceVersionContract,
+    );
+    _endpointResolver = BackendEndpointResolver(rawClient);
+  }
 
-  final http.Client _httpClient;
+  late final http.Client _httpClient;
+  late final http.Client _transferHttpClient;
+  late final BackendEndpointResolver _endpointResolver;
+  late final bool _enforceVersionContract;
   final Duration requestTimeout;
 
   /// When set, every segment is sealed on-device before upload so the cloud and
@@ -108,8 +122,9 @@ class SoundRecorderBackendClient {
   Future<BackendUploadSession> createUploadSession({
     required AppConfig config,
     required CloudSecrets secrets,
+    String? captureSessionId,
   }) async {
-    final uri = _apiUri(config, '/api/mobile/v1/upload-sessions');
+    final uri = await _apiUri(config, '/api/mobile/v1/upload-sessions');
     final response = await _httpClient
         .post(
           uri,
@@ -127,6 +142,9 @@ class SoundRecorderBackendClient {
               'overlapSeconds': config.overlapSeconds,
               'overlapSamples': config.overlapSamples,
               'captureMode': 'continuous_pcm_stream',
+              if (captureSessionId != null &&
+                  captureSessionId.trim().isNotEmpty)
+                'captureSessionId': captureSessionId.trim(),
             },
           }),
         )
@@ -173,7 +191,7 @@ class SoundRecorderBackendClient {
           ? plaintext
           : await _encryptor.seal(plaintext);
       final sha256Hex = sha256.convert(bytes).toString();
-      final presignUri = _apiUri(
+      final presignUri = await _apiUri(
         config,
         '/api/mobile/v1/upload-sessions/${session.id}/segments/presign',
       );
@@ -183,6 +201,7 @@ class SoundRecorderBackendClient {
             headers: _jsonHeaders(secrets),
             body: jsonEncode({
               'sequenceNumber': segment.sequence,
+              'clientBlockId': segment.id,
               'capturedStartedAt': segment.startedAtUtc.toIso8601String(),
               'durationMillis': segment.canonicalDuration.inMilliseconds,
               'contentType': segment.contentType,
@@ -191,6 +210,13 @@ class SoundRecorderBackendClient {
               'sha256Hex': sha256Hex,
               'metaData': {
                 'captureSessionId': segment.captureSessionId,
+                'blockId': segment.id,
+                'blockShortId': segment.blockShortId,
+                'blockUuid': segment.blockUuid,
+                'handoffId': segment.handoffId,
+                'handoffFromCaptureSessionId':
+                    segment.handoffFromCaptureSessionId,
+                'handoffOverlapMillis': segment.handoffOverlapMillis,
                 'startSample': segment.startSample,
                 'sampleCount': segment.sampleCount,
                 'storedSampleCount': segment.effectiveStoredSampleCount,
@@ -217,7 +243,7 @@ class SoundRecorderBackendClient {
         upload,
         expectedContentLength: bytes.length,
       );
-      final uploadResponse = await _httpClient
+      final uploadResponse = await _transferHttpClient
           .put(uploadUri, headers: transferHeaders, body: bytes)
           .timeout(requestTimeout);
       if (uploadResponse.statusCode < 200 || uploadResponse.statusCode >= 300) {
@@ -227,7 +253,7 @@ class SoundRecorderBackendClient {
         );
       }
       final segmentId = serverSegment['id'] as String;
-      final completeUri = _apiUri(
+      final completeUri = await _apiUri(
         config,
         '/api/mobile/v1/upload-sessions/${session.id}/segments/$segmentId/complete',
       );
@@ -281,7 +307,7 @@ class SoundRecorderBackendClient {
     Map<String, Object?> metadata = const {},
   }) async {
     try {
-      final uri = _apiUri(config, '/api/mobile/v1/alerts');
+      final uri = await _apiUri(config, '/api/mobile/v1/alerts');
       final response = await _httpClient
           .post(
             uri,
@@ -318,7 +344,7 @@ class SoundRecorderBackendClient {
       );
     }
     try {
-      final uri = _apiUri(config, '/api/mobile/v1/permanent-saves');
+      final uri = await _apiUri(config, '/api/mobile/v1/permanent-saves');
       final response = await _httpClient
           .post(
             uri,
@@ -343,6 +369,13 @@ class SoundRecorderBackendClient {
                       'byteCount': segment.byteSize,
                       'metaData': {
                         'captureSessionId': segment.captureSessionId,
+                        'blockId': segment.id,
+                        'blockShortId': segment.blockShortId,
+                        'blockUuid': segment.blockUuid,
+                        'handoffId': segment.handoffId,
+                        'handoffFromCaptureSessionId':
+                            segment.handoffFromCaptureSessionId,
+                        'handoffOverlapMillis': segment.handoffOverlapMillis,
                         'startSample': segment.startSample,
                         'sampleCount': segment.sampleCount,
                         'storedSampleCount': segment.effectiveStoredSampleCount,
@@ -397,7 +430,7 @@ class SoundRecorderBackendClient {
     String? displayName,
     String? legalRegion,
   }) async {
-    final uri = _apiUri(config, '/api/mobile/v1/devices/register');
+    final uri = await _apiUri(config, '/api/mobile/v1/devices/register');
     final response = await _httpClient
         .post(
           uri,
@@ -443,7 +476,7 @@ class SoundRecorderBackendClient {
     try {
       final response = await _httpClient
           .post(
-            _apiUri(config, '/api/mobile/v1/devices/heartbeat'),
+            await _apiUri(config, '/api/mobile/v1/devices/heartbeat'),
             headers: _jsonHeaders(secrets),
           )
           .timeout(requestTimeout);
@@ -473,7 +506,7 @@ class SoundRecorderBackendClient {
     try {
       final response = await _httpClient
           .post(
-            _apiUri(
+            await _apiUri(
               config,
               '/api/mobile/v1/devices/${Uri.encodeComponent(normalized)}/revoke',
             ),
@@ -492,10 +525,15 @@ class SoundRecorderBackendClient {
   Future<void> deleteAccount({
     required AppConfig config,
     required CloudSecrets secrets,
+    required String confirmedEmail,
   }) async {
-    final uri = _apiUri(config, '/api/mobile/v1/account');
+    final uri = await _apiUri(config, '/api/mobile/v1/account');
     final response = await _httpClient
-        .delete(uri, headers: _identityHeaders(secrets))
+        .delete(
+          uri,
+          headers: _identityHeaders(secrets),
+          body: jsonEncode({'confirmEmail': confirmedEmail.trim()}),
+        )
         .timeout(requestTimeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError(
@@ -519,7 +557,10 @@ class SoundRecorderBackendClient {
     bool? charging,
   }) async {
     try {
-      final uri = _apiUri(config, '/api/mobile/v1/devices/transfer-state');
+      final uri = await _apiUri(
+        config,
+        '/api/mobile/v1/devices/transfer-state',
+      );
       final response = await _httpClient
           .post(
             uri,
@@ -546,7 +587,7 @@ class SoundRecorderBackendClient {
     required AppConfig config,
     required CloudSecrets secrets,
   }) async {
-    final uri = _apiUri(config, '/api/mobile/v1/cloud-connections');
+    final uri = await _apiUri(config, '/api/mobile/v1/cloud-connections');
     final response = await _httpClient
         .get(uri, headers: _jsonHeaders(secrets))
         .timeout(requestTimeout);
@@ -566,7 +607,7 @@ class SoundRecorderBackendClient {
     required CloudSecrets secrets,
     required String connectionId,
   }) async {
-    final uri = _apiUri(
+    final uri = await _apiUri(
       config,
       '/api/mobile/v1/cloud-connections/$connectionId/revoke',
     );
@@ -591,7 +632,10 @@ class SoundRecorderBackendClient {
     String? rootFolderId,
     String? displayName,
   }) async {
-    final uri = _apiUri(config, '/api/mobile/v1/cloud-connections/oauth/start');
+    final uri = await _apiUri(
+      config,
+      '/api/mobile/v1/cloud-connections/oauth/start',
+    );
     final response = await _httpClient
         .post(
           uri,
@@ -632,7 +676,7 @@ class SoundRecorderBackendClient {
     String? folderPath,
     String? rootFolderId,
   }) async {
-    final uri = _apiUri(
+    final uri = await _apiUri(
       config,
       '/api/mobile/v1/cloud-connections/oauth/complete',
     );
@@ -681,7 +725,7 @@ class SoundRecorderBackendClient {
         'Client-managed storage must be amazon_s3 or cloudflare_r2.',
       );
     }
-    final startUri = _apiUri(
+    final startUri = await _apiUri(
       config,
       '/api/mobile/v1/cloud-connections/oauth/start',
     );
@@ -712,7 +756,7 @@ class SoundRecorderBackendClient {
       );
     }
 
-    final completeUri = _apiUri(
+    final completeUri = await _apiUri(
       config,
       '/api/mobile/v1/cloud-connections/oauth/complete',
     );
@@ -757,12 +801,13 @@ class SoundRecorderBackendClient {
     CloudProvider provider = CloudProvider.iCloudDrive,
     int limit = 25,
   }) async {
-    final uri = _apiUri(config, '/api/mobile/v1/cloud-copy-jobs').replace(
-      queryParameters: {
-        'provider': canonicalProviderName(provider),
-        'limit': '$limit',
-      },
-    );
+    final uri = (await _apiUri(config, '/api/mobile/v1/cloud-copy-jobs'))
+        .replace(
+          queryParameters: {
+            'provider': canonicalProviderName(provider),
+            'limit': '$limit',
+          },
+        );
     final response = await _httpClient
         .get(uri, headers: _jsonHeaders(secrets))
         .timeout(requestTimeout);
@@ -782,7 +827,7 @@ class SoundRecorderBackendClient {
     String? providerFileId,
     String? destinationKey,
   }) async {
-    final uri = _apiUri(
+    final uri = await _apiUri(
       config,
       '/api/mobile/v1/cloud-copy-jobs/$jobId/complete',
     );
@@ -815,27 +860,11 @@ class SoundRecorderBackendClient {
         secrets.hasBackendDeviceToken;
   }
 
-  Uri _apiUri(AppConfig config, String path) {
-    final base = Uri.parse(config.backendBaseUrl.trim());
-    if (base.host.trim().isEmpty) {
-      throw const FormatException('Backend URL must include a host.');
-    }
-    if (base.scheme != 'https' &&
-        base.host != 'localhost' &&
-        base.host != '127.0.0.1') {
-      throw const FormatException(
-        'Backend URL must use HTTPS except localhost development.',
-      );
-    }
-    final baseSegments = base.pathSegments.where((part) => part.isNotEmpty);
-    return base.replace(
-      pathSegments: [
-        ...baseSegments,
-        ...path.split('/').where((p) => p.isNotEmpty),
-      ],
-      query: '',
-      fragment: '',
-    );
+  Future<Uri> _apiUri(AppConfig config, String path) async {
+    final base = _enforceVersionContract
+        ? await _endpointResolver.resolve(config)
+        : BackendEndpointPolicy.configuredBase(config);
+    return BackendEndpointPolicy.appendPath(base, path);
   }
 
   Map<String, String> _jsonHeaders(CloudSecrets secrets) {

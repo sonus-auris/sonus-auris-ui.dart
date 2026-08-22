@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:audio_dashcam/src/services/voice_id/voice_fingerprinter.dart';
 import 'package:audio_dashcam/src/services/voice_id/voice_profile_service.dart';
+import 'package:audio_dashcam/src/services/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Deterministic synthetic "voice": a pulse-ish harmonic stack at [pitchHz]
@@ -38,6 +39,21 @@ Float64List syntheticVoice({
     out[i] = 0.25 * sample + 0.005 * (random.nextDouble() * 2 - 1);
   }
   return out;
+}
+
+class _MemorySecretStore implements SecretValueStore {
+  final Map<String, String> values = {};
+
+  @override
+  Future<void> delete({required String key}) async => values.remove(key);
+
+  @override
+  Future<String?> read({required String key}) async => values[key];
+
+  @override
+  Future<void> write({required String key, required String value}) async {
+    values[key] = value;
+  }
 }
 
 void main() {
@@ -118,10 +134,15 @@ void main() {
   group('VoiceProfileService', () {
     late Directory tempDir;
     late VoiceProfileService service;
+    late _MemorySecretStore secretStore;
 
     setUp(() async {
       tempDir = await Directory.systemTemp.createTemp('voice-profile-test');
-      service = VoiceProfileService(baseDirectoryProvider: () async => tempDir);
+      secretStore = _MemorySecretStore();
+      service = VoiceProfileService(
+        secretValueStore: secretStore,
+        legacyBaseDirectoryProvider: () async => tempDir,
+      );
     });
 
     tearDown(() async {
@@ -145,7 +166,7 @@ void main() {
           );
           expect(result.error, isNull);
           expect(result.sample, isNotNull);
-          expect(File(result.sample!.wavPath!).existsSync(), isTrue);
+          expect(result.sample!.label, isNotEmpty);
         }
         final overflow = await service.enroll(mono: clip(), sampleRate: 16000);
         expect(overflow.sample, isNull);
@@ -153,7 +174,8 @@ void main() {
 
         // A fresh instance reloads the persisted fingerprints from disk.
         final reloaded = VoiceProfileService(
-          baseDirectoryProvider: () async => tempDir,
+          secretValueStore: secretStore,
+          legacyBaseDirectoryProvider: () async => tempDir,
         );
         expect(await reloaded.load(), hasLength(5));
 
@@ -182,13 +204,53 @@ void main() {
       expect(result.error, contains('speech'));
     });
 
-    test('removeSample deletes the clip and the fingerprint', () async {
+    test('removeSample deletes the protected fingerprint', () async {
       final enrolled = await service.enroll(mono: clip(), sampleRate: 16000);
-      final wavPath = enrolled.sample!.wavPath!;
       await service.removeSample(enrolled.sample!.id);
       expect(service.samples, isEmpty);
-      expect(File(wavPath).existsSync(), isFalse);
       expect(await service.match(mono: clip(), sampleRate: 16000), isNull);
     });
+
+    test('enrollment retains no raw audio file', () async {
+      await service.enroll(
+        mono: clip(),
+        sampleRate: 16000,
+        label: 'Alex',
+        colorValue: VoiceProfileService.profileColors.first,
+      );
+      final files = await tempDir
+          .list(recursive: true)
+          .where((entity) => entity is File)
+          .cast<File>()
+          .toList();
+      expect(files, isEmpty);
+      expect(secretStore.values.values.single, contains('Alex'));
+    });
+
+    test(
+      'profiles can be named, recolored, and matched by target id',
+      () async {
+        final enrolled = await service.enroll(
+          mono: clip(),
+          sampleRate: 16000,
+          label: 'Alex',
+        );
+        final id = enrolled.sample!.id;
+        await service.renameSample(id, 'Primary voice');
+        await service.updateColor(id, VoiceProfileService.profileColors.last);
+        expect(service.samples.single.label, 'Primary voice');
+        expect(
+          service.samples.single.colorValue,
+          VoiceProfileService.profileColors.last,
+        );
+        final match = await service.match(
+          mono: clip(seed: 77),
+          sampleRate: 16000,
+          targetSampleId: id,
+        );
+        expect(match?.isMatch, isTrue);
+        expect(match?.label, 'Primary voice');
+      },
+    );
   });
 }

@@ -18,6 +18,18 @@ import '../models/mfa.dart';
 import '../models/supabase_session.dart';
 import 'key_policy.dart';
 
+/// Stable TOTP issuer shown by authenticator apps such as Authy.
+String consoleTotpIssuerForUrl(String rawUrl) {
+  final host = Uri.tryParse(rawUrl.trim())?.host.trim().toLowerCase() ?? '';
+  final isLocal =
+      host == 'localhost' ||
+      host.endsWith('.localhost') ||
+      host == '127.0.0.1' ||
+      host == '::1' ||
+      host == '10.0.2.2';
+  return isLocal ? 'sonus-auris:localhost' : 'sonus-auris:live';
+}
+
 class AuthClient {
   AuthClient({
     required this.config,
@@ -340,6 +352,7 @@ class AuthClient {
         'factor_type': 'totp',
         if ((friendlyName ?? '').trim().isNotEmpty)
           'friendly_name': friendlyName!.trim(),
+        'issuer': consoleTotpIssuerForUrl(config.supabaseUrl),
       },
       'Could not start authenticator enrollment.',
       accessToken: accessToken,

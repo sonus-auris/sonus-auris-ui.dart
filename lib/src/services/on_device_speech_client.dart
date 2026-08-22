@@ -5,6 +5,15 @@ import 'package:flutter/services.dart';
 
 import '../platform/runtime_platform.dart';
 
+class OnDeviceTranscriptionResult {
+  const OnDeviceTranscriptionResult({this.text, this.error});
+
+  final String? text;
+  final String? error;
+
+  bool get isSuccess => text != null && text!.trim().isNotEmpty;
+}
+
 /// Dart side of the **on-device** speech-recognition bridge.
 ///
 /// Because audio is encrypted before it leaves the phone, transcription has to
@@ -65,8 +74,31 @@ class OnDeviceSpeechClient {
     required int sampleRate,
     required int channels,
   }) async {
-    if (!isSupported || pcm16.isEmpty) {
-      return null;
+    final result = await transcribeDetailed(
+      pcm16: pcm16,
+      sampleRate: sampleRate,
+      channels: channels,
+    );
+    return result.text;
+  }
+
+  /// Same on-device operation as [transcribe], but preserves a safe native
+  /// error for user-visible security flows such as voice unlock.
+  Future<OnDeviceTranscriptionResult> transcribeDetailed({
+    required Uint8List pcm16,
+    required int sampleRate,
+    required int channels,
+  }) async {
+    if (!isSupported) {
+      return const OnDeviceTranscriptionResult(
+        error:
+            'On-device speech recognition is not supported on this platform.',
+      );
+    }
+    if (pcm16.isEmpty) {
+      return const OnDeviceTranscriptionResult(
+        error: 'The voice clip was empty.',
+      );
     }
     try {
       final result = await _channel
@@ -77,14 +109,26 @@ class OnDeviceSpeechClient {
           })
           .timeout(timeout);
       final text = (result?['text'] as String?)?.trim();
-      return (text == null || text.isEmpty) ? null : text;
+      if (text == null || text.isEmpty) {
+        return const OnDeviceTranscriptionResult(
+          error: 'No clear speech was recognized. Please try again.',
+        );
+      }
+      return OnDeviceTranscriptionResult(text: text);
     } on TimeoutException {
-      return null;
-    } on PlatformException {
-      return null;
+      return const OnDeviceTranscriptionResult(
+        error: 'On-device speech recognition timed out.',
+      );
+    } on PlatformException catch (error) {
+      return OnDeviceTranscriptionResult(
+        error: error.message?.trim().isNotEmpty == true
+            ? error.message!.trim()
+            : 'On-device speech recognition failed (${error.code}).',
+      );
     } on MissingPluginException {
-      // Native side not wired yet (e.g. older build); fail soft.
-      return null;
+      return const OnDeviceTranscriptionResult(
+        error: 'This build does not include the on-device speech recognizer.',
+      );
     }
   }
 }
