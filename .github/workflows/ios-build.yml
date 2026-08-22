@@ -55,6 +55,9 @@ jobs:
           flutter --version
           xcodebuild -version
 
+      - name: Restore integrity-pinned Zed dependencies
+        run: scripts/ci/restore-zed-dependencies.sh
+
       - run: flutter pub get
 
       - name: Resolve CocoaPods
@@ -95,6 +98,9 @@ jobs:
           channel: stable
           flutter-version: 3.44.2
           cache: true
+
+      - name: Restore integrity-pinned Zed dependencies
+        run: scripts/ci/restore-zed-dependencies.sh
 
       - name: Require release configuration and signing material
         env:
