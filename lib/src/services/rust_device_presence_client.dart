@@ -62,6 +62,16 @@ class RustDevicePresenceClient {
   bool _connected = false;
   bool _closed = false;
 
+  /// The in-flight `_open()`, if one is running. `_channel` stays null for the
+  /// whole `await _endpointResolver.resolve()` window, so it cannot be used on
+  /// its own to make opening single-flight.
+  Future<void>? _opening;
+
+  /// Bumped by [_closeChannel] so an `_open()` that is still resolving when the
+  /// config changes, the socket drops, or [close] is called abandons its result
+  /// instead of installing a socket nobody asked for.
+  int _generation = 0;
+
   Stream<RustPresenceSnapshot> get snapshots => _snapshots.stream;
 
   static Uri presenceUri(AppConfig config) {
@@ -108,7 +118,7 @@ class RustDevicePresenceClient {
     _deviceToken = token;
     _closed = false;
     if (changed) _closeChannel();
-    if (_channel == null) unawaited(_open());
+    if (_channel == null) unawaited(_ensureOpen());
   }
 
   void close() {
@@ -122,13 +132,36 @@ class RustDevicePresenceClient {
     _httpClient.close();
   }
 
+  /// Single-flight wrapper around [_open].
+  ///
+  /// Two `connect()` calls arriving inside the endpoint-resolution window --
+  /// which an app hits whenever a config change and a session refresh land
+  /// together -- must not each start an open. The second caller joins the
+  /// first's future instead of racing it.
+  Future<void> _ensureOpen() {
+    final pending = _opening;
+    if (pending != null) return pending;
+    final started = _open();
+    _opening = started;
+    return started.whenComplete(() {
+      if (identical(_opening, started)) _opening = null;
+    });
+  }
+
   Future<void> _open() async {
     final config = _config;
     if (_closed || config == null || _deviceToken.isEmpty) return;
+    final generation = _generation;
     _reconnectTimer?.cancel();
     try {
       final base = await _endpointResolver.resolve(config);
-      if (_closed || config != _config || _deviceToken.isEmpty) return;
+      if (_closed ||
+          generation != _generation ||
+          config != _config ||
+          _deviceToken.isEmpty ||
+          _channel != null) {
+        return;
+      }
       final channel = _channelFactory(_presenceUriForBase(base));
       _channel = channel;
       _subscription = channel.stream.listen(
@@ -211,10 +244,17 @@ class RustDevicePresenceClient {
         ? _maxReconnectDelay
         : Duration(seconds: seconds);
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(delay, () => unawaited(_open()));
+    _reconnectTimer = Timer(delay, () => unawaited(_ensureOpen()));
   }
 
   void _closeChannel() {
+    // Invalidate any `_open()` that is still resolving: it must not install the
+    // socket it is about to build. Clearing `_opening` too lets the next
+    // `_ensureOpen()` start a fresh attempt rather than joining the abandoned
+    // one -- without this, a config change mid-resolve would leave the client
+    // permanently disconnected.
+    _generation += 1;
+    _opening = null;
     _connected = false;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
