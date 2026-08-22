@@ -94,12 +94,14 @@
 	<array>
 		<string>audio</string>
 	</array>
-	<!-- Advertised by flutter_foreground_task's native iOS registration. The
-	     capture path itself uses the audio background mode above. -->
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>com.pravera.flutter_foreground_task.refresh</string>
-	</array>
+	<!-- No BGTaskSchedulerPermittedIdentifiers here on purpose. iOS background
+	     capture runs entirely under the `audio` mode above.
+	     BackgroundCaptureService.init() returns early unless the platform is
+	     Android, so flutter_foreground_task never registers a BGTask on iOS, and
+	     UIBackgroundModes declares neither `fetch` nor `processing` — a
+	     BGTaskScheduler registration could not succeed anyway. If BGAppRefresh
+	     work is ever added, add BOTH the background mode and the identifier here
+	     and justify the added capability at App Review. -->
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.com.ores.audioDashcam</key>

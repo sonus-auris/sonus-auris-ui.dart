@@ -1,0 +1,117 @@
+# Provisional manifest consumed directly by GitHub Actions until DEN-565 lands.
+#
+# NOTE ON EXPECTED FAILURES: this model is a faithful transliteration of the
+# shipped Dart, defects included. `realtime_connection_safety` is the only
+# entry in `invariants` that is expected to pass. The five entries in
+# `defect_invariants` are expected to produce counterexamples; CI should treat
+# a PASS there as the signal that a fix landed and the entry should be promoted
+# into `invariants`. See formal/ASYNC_MODELS.md.
+schema_version = 1
+project = "sonus-auris-flutter.dart"
+model = "realtime-connection-epoch-guard-v1"
+language = "quint"
+spec = "formal/realtime_connection.qnt"
+tests = "formal/realtime_connection_test.qnt"
+main = "realtime_connection"
+init = "init"
+step = "step"
+invariants = ["realtime_connection_safety"]
+defect_invariants = [
+  "epoch_isolation",
+  "single_live_channel",
+  "single_flight_open",
+  "backoff_respected",
+  "join_handshake_bounded",
+  "single_backoff_advance",
+  "close_resets_backoff",
+]
+witnesses = [
+  "joined_reached",
+  "backoff_escalated_reached",
+  "stale_callback_killed_current_reached",
+  "two_live_channels_reached",
+  "leaked_channel_reached",
+  "concurrent_dial_reached",
+  "backoff_defeated_reached",
+  "connected_never_joined_reached",
+  "double_backoff_advance_reached",
+  "escalated_after_signout_reached",
+]
+
+[bounds]
+clients = 1
+connection_epochs = 2
+reconnect_exponents = 4
+max_reconnect_delay_ticks = 8
+join_handshake_wait_ticks = 2
+backoff_advances_per_failure = 2
+max_logical_time = 10
+callback_sources_per_socket = 3
+
+[assumptions]
+epoch_scale = "abstract; two epochs suffice to express a callback from epoch N mutating epoch N+1"
+logical_tick_scale = "one tick is one second of the shipped 1<<attempt backoff sequence"
+socket_identity = "each dial allocates a fresh, never-reused epoch id"
+callback_model = "stream onError, stream onDone and channel.ready onError are independent deliveries for one socket failure"
+resolve_window = "BackendEndpointResolver.resolve is modelled as an unbounded await between the single-flight gate and the _channel assignment"
+close_model = "close() closes only _channel; any socket that is live but no longer current is never closed"
+join_model = "phx_reply is the only join signal; there is no handshake timeout in any of the three clients"
+network_model = "the transport can fail at any time after a socket is bound, and never delivers phx_reply on its own"
+
+[toolchain]
+quint = "0.32.0"
+node = "22"
+java = "21"
+flutter = "3.44.3"
+
+[simulation]
+max_samples = 10000
+max_steps = 30
+
+[verification]
+backend = "apalache"
+max_steps = 12
+profile = "push-and-scheduled"
+temporal = ["eventually_joined", "no_permanently_leaked_channel"]
+temporal_note = "liveness needs `quint verify --temporal`; weak fairness on dial_from_timer and join_reply is assumed and is NOT yet expressed in the module"
+
+[traces]
+format = "itf"
+model_based_testing_metadata = true
+count = 8
+max_steps = 20
+
+[adapters.dart]
+strategy = "json-lines-itf-driver"
+targets = [
+  "lib/src/services/supabase_telemetry_realtime_client.dart",
+  "lib/src/services/supabase_device_presence_client.dart",
+  "lib/src/services/rust_device_presence_client.dart",
+  "lib/src/services/backend_version_contract.dart",
+  "lib/src/models/app_config.dart",
+  "test/supabase_device_presence_client_test.dart",
+  "test/rust_device_presence_client_test.dart",
+]
+status = "defect-witnessing-only"
+implemented_claims = [
+  "monotonic-connection-epoch-allocation",
+  "exponential-backoff-schedule-shape",
+  "join-reply-resets-the-exponent",
+  "close-clears-the-current-channel-and-timer",
+]
+remaining_claims = [
+  "epoch-guard-every-channel-ready-callback",
+  "epoch-guard-every-stream-subscription-callback",
+  "assign-_channel-before-awaiting-endpoint-resolution",
+  "make-_open-single-flight-with-an-in-flight-future",
+  "leave-the-pending-reconnect-timer-alone-on-caller-initiated-dials",
+  "add-a-join-handshake-timeout-with-its-own-disconnect-path",
+  "reset-_reconnectAttempt-in-close",
+  "deduplicate-_handleDisconnect-per-socket-failure",
+  "add-jitter-to-the-backoff-delay",
+  "replay-manifest-generated-ITF-through-a-fake-WebSocketChannel",
+]
+
+[adapters.typescript]
+strategy = "json-lines-itf-driver"
+status = "planned-for-shared-client-protocols"

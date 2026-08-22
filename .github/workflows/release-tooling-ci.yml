@@ -53,7 +53,7 @@ jobs:
           printf 'not-a-real-bundle' > "$RUNNER_TEMP/release-test/app.aab"
           python3 scripts/release/publish_google_play.py \
             --dry-run \
-            --package-name com.ores.audio_dashcam \
+            --package-name com.ores.sonus_auris \
             --aab "$RUNNER_TEMP/release-test/app.aab" \
             --track internal \
             --status completed

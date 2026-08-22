@@ -9,6 +9,12 @@ Tracked by Linear issue **DEN-1398**. The longer mobile endurance matrix remains
 in **DEN-296**, and the current Samsung release-candidate acceptance remains in
 **DEN-836**.
 
+> **Cable constraint.** This document assumes USB. If the iPhone's USB port is
+> faulty, its physical-iPhone rows and `ios-attached-smoke.sh` cannot run, and
+> Android must move to wireless ADB. Use
+> [`docs/device-testing.md`](device-testing.md) for that case; it supersedes this
+> document for the iPhone only.
+
 ## Available target matrix
 
 | Target | Transport | Automated evidence | Manual evidence still required |

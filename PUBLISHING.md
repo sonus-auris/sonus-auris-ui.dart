@@ -57,7 +57,7 @@ These require a human with the right accounts; do them once.
 - [ ] Apple Developer Program membership ($99/yr), **Account Holder** access.
 - [ ] App Store Connect → create the app record (bundle id `com.ores.audioDashcam`, SKU, name "Sonus Auris").
 - [ ] Certificates: an **Apple Distribution** cert + an **App Store** provisioning profile for the bundle id (or let Xcode "Automatically manage signing" with your team).
-- [ ] Set `DEVELOPMENT_TEAM` in `ios/Runner.xcodeproj` (or pass it to the build script) — currently unset.
+- [ ] Provide the Apple Team ID as `DEVELOPMENT_TEAM` (CI secret `IOS_DEVELOPMENT_TEAM`). It is deliberately **not** stored in `ios/Runner.xcodeproj`; `scripts/release/ios-build-ipa.sh` writes it to the gitignored `ios/Flutter/Signing.xcconfig`, which `ios/Flutter/{Debug,Release}.xcconfig` optionally include. See `docs/mobile-ci.md`.
 - [ ] (Optional, recommended) An **App Store Connect API key** (.p8) for fastlane uploads without 2FA friction.
 
 ### Google
