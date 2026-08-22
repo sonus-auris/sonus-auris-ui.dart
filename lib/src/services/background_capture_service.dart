@@ -2,6 +2,8 @@
 // that keeps an already user-started recording alive in the background.
 // ignore_for_file: prefer_initializing_formals
 
+import 'dart:async';
+
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../platform/runtime_platform.dart';
@@ -41,6 +43,14 @@ class BackgroundCaptureService {
     : _diagnostics = diagnostics;
 
   final DiagnosticLog? _diagnostics;
+  final StreamController<void> _notificationTaps =
+      StreamController<void>.broadcast();
+  bool _dataCallbackRegistered = false;
+
+  static const String _pendingNotificationTapKey =
+      'audio_dashcam.capture_notification_tap';
+
+  Stream<void> get notificationTaps => _notificationTaps.stream;
 
   void init() {
     if (!RuntimePlatform.isAndroid) {
@@ -48,6 +58,10 @@ class BackgroundCaptureService {
         'Foreground task initialization skipped: platform is not Android.',
       );
       return;
+    }
+    if (!_dataCallbackRegistered) {
+      FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+      _dataCallbackRegistered = true;
     }
     _diagnostics?.add('Initializing Android foreground task options.');
     FlutterForegroundTask.init(
@@ -76,6 +90,36 @@ class BackgroundCaptureService {
         stopWithTask: false,
       ),
     );
+  }
+
+  void _onTaskData(Object data) {
+    if (data is Map && data['type'] == 'foreground-notification-pressed') {
+      _notificationTaps.add(null);
+    }
+  }
+
+  /// Handles a cold-start tap that occurred before the main isolate subscribed.
+  Future<bool> consumePendingNotificationTap() async {
+    if (!RuntimePlatform.isAndroid) {
+      return false;
+    }
+    final pending =
+        await FlutterForegroundTask.getData<bool>(
+          key: _pendingNotificationTapKey,
+        ) ??
+        false;
+    if (pending) {
+      await FlutterForegroundTask.removeData(key: _pendingNotificationTapKey);
+    }
+    return pending;
+  }
+
+  Future<void> dispose() async {
+    if (_dataCallbackRegistered) {
+      FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
+      _dataCallbackRegistered = false;
+    }
+    await _notificationTaps.close();
   }
 
   Future<String?> start({
@@ -191,6 +235,19 @@ class AudioDashcamForegroundTaskHandler extends TaskHandler {
     FlutterForegroundTask.sendDataToMain({
       'type': 'foreground-heartbeat',
       'timestamp': timestamp.toIso8601String(),
+    });
+  }
+
+  @override
+  void onNotificationPressed() {
+    unawaited(
+      FlutterForegroundTask.saveData(
+        key: BackgroundCaptureService._pendingNotificationTapKey,
+        value: true,
+      ),
+    );
+    FlutterForegroundTask.sendDataToMain({
+      'type': 'foreground-notification-pressed',
     });
   }
 

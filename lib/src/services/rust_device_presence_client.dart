@@ -5,10 +5,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/app_config.dart';
 import '../models/cloud_secrets.dart';
+import 'backend_version_contract.dart';
 
 typedef RustPresenceWebSocketFactory = WebSocketChannel Function(Uri uri);
 
@@ -33,13 +35,20 @@ Set<String> rustOnlineDeviceIds(Object? payload) {
 }
 
 class RustDevicePresenceClient {
-  RustDevicePresenceClient({RustPresenceWebSocketFactory? channelFactory})
-    : _channelFactory = channelFactory ?? WebSocketChannel.connect;
+  RustDevicePresenceClient({
+    RustPresenceWebSocketFactory? channelFactory,
+    http.Client? httpClient,
+  }) : _channelFactory = channelFactory ?? WebSocketChannel.connect,
+       _httpClient = httpClient ?? http.Client() {
+    _endpointResolver = BackendEndpointResolver(_httpClient);
+  }
 
   static const _heartbeatInterval = Duration(seconds: 25);
   static const _maxReconnectDelay = Duration(minutes: 1);
 
   final RustPresenceWebSocketFactory _channelFactory;
+  final http.Client _httpClient;
+  late final BackendEndpointResolver _endpointResolver;
   final StreamController<RustPresenceSnapshot> _snapshots =
       StreamController<RustPresenceSnapshot>.broadcast();
 
@@ -56,8 +65,15 @@ class RustDevicePresenceClient {
   Stream<RustPresenceSnapshot> get snapshots => _snapshots.stream;
 
   static Uri presenceUri(AppConfig config) {
-    final base = Uri.parse(config.backendBaseUrl.trim());
-    final loopback = base.host == 'localhost' || base.host == '127.0.0.1';
+    return _presenceUriForBase(BackendEndpointPolicy.configuredBase(config));
+  }
+
+  static Uri _presenceUriForBase(Uri base) {
+    final loopback =
+        base.host == 'localhost' ||
+        base.host == '127.0.0.1' ||
+        base.host == '::1' ||
+        base.host == '10.0.2.2';
     if (base.host.isEmpty ||
         (base.scheme != 'https' && !(loopback && base.scheme == 'http'))) {
       throw const FormatException(
@@ -92,7 +108,7 @@ class RustDevicePresenceClient {
     _deviceToken = token;
     _closed = false;
     if (changed) _closeChannel();
-    if (_channel == null) _open();
+    if (_channel == null) unawaited(_open());
   }
 
   void close() {
@@ -103,14 +119,17 @@ class RustDevicePresenceClient {
   Future<void> dispose() async {
     close();
     await _snapshots.close();
+    _httpClient.close();
   }
 
-  void _open() {
+  Future<void> _open() async {
     final config = _config;
     if (_closed || config == null || _deviceToken.isEmpty) return;
     _reconnectTimer?.cancel();
     try {
-      final channel = _channelFactory(presenceUri(config));
+      final base = await _endpointResolver.resolve(config);
+      if (_closed || config != _config || _deviceToken.isEmpty) return;
+      final channel = _channelFactory(_presenceUriForBase(base));
       _channel = channel;
       _subscription = channel.stream.listen(
         _handleMessage,
@@ -122,7 +141,17 @@ class RustDevicePresenceClient {
         channel.ready.then<void>((_) {
           if (_channel != channel || _closed) return;
           channel.sink.add(
-            jsonEncode({'type': 'authenticate', 'deviceToken': _deviceToken}),
+            jsonEncode({
+              'type': 'authenticate',
+              'deviceToken': _deviceToken,
+              'client': {
+                'semver': SonusClientBuild.semver,
+                'calver': SonusClientBuild.calver,
+                'gitSha': SonusClientBuild.gitSha,
+                'protocolMin': SonusClientBuild.protocolMin,
+                'protocolMax': SonusClientBuild.protocolMax,
+              },
+            }),
           );
         }, onError: (_, _) => _handleDisconnect()),
       );
@@ -182,7 +211,7 @@ class RustDevicePresenceClient {
         ? _maxReconnectDelay
         : Duration(seconds: seconds);
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(delay, _open);
+    _reconnectTimer = Timer(delay, () => unawaited(_open()));
   }
 
   void _closeChannel() {
