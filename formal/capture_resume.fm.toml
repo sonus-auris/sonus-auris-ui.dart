@@ -1,0 +1,116 @@
+# Provisional manifest consumed directly by GitHub Actions until DEN-565 lands.
+#
+# NOTE ON EXPECTED FAILURES: this model is a faithful transliteration of the
+# shipped Dart, defects included. `capture_resume_safety` is the only entry in
+# `invariants` that is expected to pass. The four entries in
+# `defect_invariants` are expected to produce counterexamples; CI should treat
+# a PASS there as the signal that a fix landed and the entry should be promoted
+# into `invariants`. See formal/ASYNC_MODELS.md.
+schema_version = 1
+project = "sonus-auris-flutter.dart"
+model = "capture-resume-non-absorption-v1"
+language = "quint"
+spec = "formal/capture_resume.qnt"
+tests = "formal/capture_resume_test.qnt"
+main = "capture_resume"
+init = "init"
+step = "step"
+invariants = ["capture_resume_safety"]
+defect_invariants = [
+  "watchdog_makes_progress",
+  "resume_latch_has_an_owner",
+  "recording_intent_is_live",
+  "interruption_is_bounded",
+  "rate_limit_defers_rather_than_absorbs",
+]
+witnesses = [
+  "resume_emitted_reached",
+  "capture_error_resume_reached",
+  "interruption_resume_reached",
+  "stall_resume_reached",
+  "healthy_auto_restart_reached",
+  "seamless_interruption_reached",
+  "dead_resume_latch_reached",
+  "rate_limited_latch_reached",
+  "swallowed_restart_failure_reached",
+  "interruption_never_ends_reached",
+  "watchdog_stalled_reached",
+]
+
+[bounds]
+recorders = 1
+stall_threshold_ticks = 3
+post_interruption_grace_ticks = 2
+max_stall_run_ticks = 5
+max_interruption_run_ticks = 3
+max_emitted_resume_requests = 3
+max_auto_resumes_per_window = 1
+watchdog_tick_branches = 7
+max_logical_time = 12
+
+[assumptions]
+logical_tick_scale = "one tick is one period of the 1s _resumeWatchdog Timer.periodic"
+stall_threshold_scale = "six 1s ticks compressed to three, preserving grace < stallThreshold"
+grace_scale = "1500ms compressed to two ticks so a chunk on the previous tick still counts as resumed"
+rate_limit_scale = "_maxAutoResumesPerMinute = 4 compressed to 1; the defect is that the branch is absorbing, not how many restarts precede it"
+clock_model = "the coordinator is pure and clock-injected, so `now` is a parameter and never read from a real clock"
+consumer_model = "restartRecording is stop-then-start; either phase can fail, and a start failure is swallowed by app_controller.dart:3493-3494"
+stop_model = "SegmentRecorder.stop() early-returns at :537-539 when the stream already died, so CaptureResumeCoordinator.stop() is not always reached"
+ios_model = "onInterruptionEnd may never be delivered, as documented in capture_resume_coordinator.dart:9-12"
+feature_gate = "`enabled` is assumed true; when false every method is a no-op and the model is vacuous"
+
+[toolchain]
+quint = "0.32.0"
+node = "22"
+java = "21"
+flutter = "3.44.3"
+
+[simulation]
+max_samples = 10000
+max_steps = 30
+
+[verification]
+backend = "apalache"
+max_steps = 12
+profile = "push-and-scheduled"
+temporal = [
+  "capture_eventually_recovers",
+  "resume_latch_eventually_clears",
+  "interruption_eventually_ends",
+]
+temporal_note = "liveness needs `quint verify --temporal`; weak fairness on the tick branches and on restart_start_succeeds is assumed and is NOT yet expressed in the module"
+
+[traces]
+format = "itf"
+model_based_testing_metadata = true
+count = 8
+max_steps = 20
+
+[adapters.dart]
+strategy = "json-lines-itf-driver"
+targets = [
+  "lib/src/services/capture_resume_coordinator.dart",
+  "lib/src/services/segment_recorder.dart",
+  "lib/src/app/app_controller.dart",
+  "test/capture_resume_coordinator_test.dart",
+]
+status = "partial-coordinator-refinement"
+implemented_claims = [
+  "pure-clock-injected-resume-policy",
+  "watchdog-stands-down-during-an-active-interruption",
+  "post-interruption-grace-before-forcing-a-restart",
+  "deliberate-stop-is-never-recovered-from",
+  "one-latch-produces-at-most-one-resume-request",
+]
+remaining_claims = [
+  "tell-the-coordinator-when-a-restart-fails-so-_resumePending-is-released",
+  "make-the-rate-limit-branch-defer-rather-than-absorb",
+  "bound-_interruptionActive-with-a-watchdog-owned-timeout",
+  "re-arm-the-watchdog-after-a-failed-startRecording",
+  "reach-_stopResumeGuard-on-the-SegmentRecorder-stop-early-return-path",
+  "replay-manifest-generated-ITF-through-the-production-CaptureResumeCoordinator",
+]
+
+[adapters.typescript]
+strategy = "json-lines-itf-driver"
+status = "not-planned-coordinator-is-flutter-only"
