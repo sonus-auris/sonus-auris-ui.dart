@@ -2,7 +2,7 @@
 #
 # NOTE ON EXPECTED FAILURES: this model is a faithful transliteration of the
 # shipped Dart, defects included. `realtime_connection_safety` is the only
-# entry in `invariants` that is expected to pass. The five entries in
+# entry in `invariants` that is expected to pass. The seven entries in
 # `defect_invariants` are expected to produce counterexamples; CI should treat
 # a PASS there as the signal that a fix landed and the entry should be promoted
 # into `invariants`. See formal/ASYNC_MODELS.md.
@@ -74,6 +74,56 @@ max_steps = 12
 profile = "push-and-scheduled"
 temporal = ["eventually_joined", "no_permanently_leaked_channel"]
 temporal_note = "liveness needs `quint verify --temporal`; weak fairness on dial_from_timer and join_reply is assumed and is NOT yet expressed in the module"
+
+# Second engine, so that no property below rests on Apalache alone. Apalache is
+# symbolic (SMT-based) and bounded to `max_steps`; TLC is explicit-state and
+# enumerates the whole reachable graph of this finite model.
+#
+# NOTHING HERE HAS BEEN EXECUTED. See formal/TLC.md.
+[verification.cross_check]
+engine = "tlc"
+tool = "tla2tools.jar"
+tool_pin = "formal/scripts/tla2tools.lock"
+compiler = "quint compile --target=tlaplus"
+runner = "formal/scripts/check-tlc.sh"
+status = "written-by-inspection-never-executed"
+mode = "exhaustive"
+depth = 12
+simulate_traces = 20000
+# Checked by BOTH engines. Expected to pass under both.
+shared_invariants = [
+  "realtime_connection_safety",
+  "domain_bounds",
+]
+# Checked by BOTH engines, and expected to FAIL under both. Under the
+# expected-failure convention in ASYNC_MODELS.md a counterexample is the
+# deliverable; the cross-check value here is that two unrelated algorithms
+# agree the defective trace exists, which rules out "the counterexample is an
+# Apalache encoding artefact".
+shared_defect_invariants = [
+  "epoch_isolation",
+  "single_live_channel",
+  "single_flight_open",
+  "backoff_respected",
+  "join_handshake_bounded",
+  "single_backoff_advance",
+  "close_resets_backoff",
+]
+# Properties only TLC can check in this setup. Both are `temporal` definitions
+# whose meaning depends on a fairness constraint that the module does not state
+# and that this change is not permitted to add to it (see `temporal_note`
+# above). TLC takes fairness from its configuration, so it can be supplied in
+# the wrapper module named below without touching realtime_connection.qnt.
+# Apalache, driven through `quint verify --temporal`, has no equivalent hook.
+tlc_only_properties = [
+  "eventually_joined",
+  "no_permanently_leaked_channel",
+]
+fairness_module = "formal/tlc/realtime_connection.fairness.tla"
+fairness_note = "weak fairness on dial_from_timer, dial_bind, ready_ok and join_reply; deliberately none on the failure and environment actions. The dial_bind/ready_ok pair goes beyond what ASYNC_MODELS.md names and is flagged for review inside the .tla -- too much fairness turns a real counterexample into a spurious pass."
+tlc_contribution = "removes the 12-step horizon on the invariants, and is the only engine here that can state the fairness the two temporal properties need"
+apalache_contribution = "produces ITF counterexamples the traces pipeline consumes; tractable if explicit-state enumeration blows up"
+agreement_note = "agreement proves the property holds on the MODEL under two independent checking algorithms; it proves nothing about lib/src/services/*.dart, about the Quint-to-TLA+ compilation, or about the bounds and assumptions both engines share"
 
 [traces]
 format = "itf"

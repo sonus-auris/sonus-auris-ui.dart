@@ -2,7 +2,7 @@
 #
 # NOTE ON EXPECTED FAILURES: this model is a faithful transliteration of the
 # shipped Dart, defects included. `capture_resume_safety` is the only entry in
-# `invariants` that is expected to pass. The four entries in
+# `invariants` that is expected to pass. The six entries in
 # `defect_invariants` are expected to produce counterexamples; CI should treat
 # a PASS there as the signal that a fix landed and the entry should be promoted
 # into `invariants`. See formal/ASYNC_MODELS.md.
@@ -22,6 +22,7 @@ defect_invariants = [
   "recording_intent_is_live",
   "interruption_is_bounded",
   "rate_limit_defers_rather_than_absorbs",
+  "no_request_survives_into_interruption",
 ]
 witnesses = [
   "resume_emitted_reached",
@@ -35,6 +36,7 @@ witnesses = [
   "swallowed_restart_failure_reached",
   "interruption_never_ends_reached",
   "watchdog_stalled_reached",
+  "request_survives_interruption_reached",
 ]
 
 [bounds]
@@ -79,6 +81,56 @@ temporal = [
   "interruption_eventually_ends",
 ]
 temporal_note = "liveness needs `quint verify --temporal`; weak fairness on the tick branches and on restart_start_succeeds is assumed and is NOT yet expressed in the module"
+
+# Second engine, so that no property below rests on Apalache alone. Apalache is
+# symbolic (SMT-based) and bounded to `max_steps`; TLC is explicit-state and
+# enumerates the whole reachable graph of this finite model.
+#
+# NOTHING HERE HAS BEEN EXECUTED. See formal/TLC.md.
+[verification.cross_check]
+engine = "tlc"
+tool = "tla2tools.jar"
+tool_pin = "formal/scripts/tla2tools.lock"
+compiler = "quint compile --target=tlaplus"
+runner = "formal/scripts/check-tlc.sh"
+status = "written-by-inspection-never-executed"
+mode = "exhaustive"
+depth = 12
+simulate_traces = 20000
+# Checked by BOTH engines. Expected to pass under both.
+shared_invariants = [
+  "capture_resume_safety",
+  "domain_bounds",
+]
+# Checked by BOTH engines, and expected to FAIL under both. See the
+# expected-failure convention in ASYNC_MODELS.md.
+shared_defect_invariants = [
+  "watchdog_makes_progress",
+  "resume_latch_has_an_owner",
+  "recording_intent_is_live",
+  "interruption_is_bounded",
+  "rate_limit_defers_rather_than_absorbs",
+  "no_request_survives_into_interruption",
+]
+# Properties only TLC can check in this setup. All three are `temporal`
+# definitions that are vacuous without a fairness constraint the module does
+# not state (see `temporal_note`). TLC takes fairness from its configuration;
+# the wrapper below supplies it without touching capture_resume.qnt.
+#
+# `interruption_eventually_ends` is the sharpest of the three: it is the
+# formal statement of the iOS defect that capture_resume_coordinator.dart:9-12
+# documents in prose, and it CANNOT be written as a state invariant --
+# `interruption_is_bounded` is only a bounded-tick surrogate for it.
+tlc_only_properties = [
+  "capture_eventually_recovers",
+  "resume_latch_eventually_clears",
+  "interruption_eventually_ends",
+]
+fairness_module = "formal/tlc/capture_resume.fairness.tla"
+fairness_note = "weak fairness on all seven watchdog tick branches and on the consumer restart path; deliberately none on restart_start_fails, consumer_rate_limited, consumer_drops_request, or either interruption-end action, because those are the defects under test"
+tlc_contribution = "removes the 12-step horizon on the invariants, and is the only engine here that can state the fairness the three temporal properties need"
+apalache_contribution = "produces ITF counterexamples the traces pipeline consumes; tractable if explicit-state enumeration blows up"
+agreement_note = "agreement proves the property holds on the MODEL under two independent checking algorithms; it proves nothing about capture_resume_coordinator.dart, about the Quint-to-TLA+ compilation, or about the compressed tick scales both engines share"
 
 [traces]
 format = "itf"

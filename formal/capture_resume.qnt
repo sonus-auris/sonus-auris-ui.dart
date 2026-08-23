@@ -33,6 +33,15 @@ module capture_resume {
     stream_alive: bool,
     stalled_ticks: int,
     interrupted_ticks: int,
+    // Ghost. Set by every emitting action that runs while
+    // `_interruptionActive` is set. This is the EMIT EVENT, which is what
+    // `capture_resume_safety` claims; an outstanding request is a different
+    // fact and lives in `no_request_survives_into_interruption`.
+    emitted_while_interrupted: bool,
+    // Ghost. Set by either `onInterruptionEnd` action. Monotone: it records
+    // that an interruption edge-pair was actually exercised, so a witness can
+    // demand the interruption path instead of accepting a fresh `start()`.
+    interruption_completed: bool,
   }
 
   pure val NEVER = -1
@@ -123,6 +132,8 @@ module capture_resume {
       stream_alive: false,
       stalled_ticks: 0,
       interrupted_ticks: 0,
+      emitted_while_interrupted: false,
+      interruption_completed: false,
     }
   }
 
@@ -204,6 +215,8 @@ module capture_resume {
       last_reason: REASON_CAPTURE_ERROR,
       request_inflight: true,
       stalled_ticks: 0,
+      emitted_while_interrupted:
+        s.emitted_while_interrupted or s.interruption_active,
     },
   }
 
@@ -243,13 +256,19 @@ module capture_resume {
       interruption_active: false,
       resume_deadline: s.now + GRACE,
       interrupted_ticks: 0,
+      interruption_completed: true,
     },
   }
 
   action interruption_end_while_latched: bool = all {
     s.interruption_active,
     s.resume_pending,
-    s' = { ...s, interruption_active: false, interrupted_ticks: 0 },
+    s' = {
+      ...s,
+      interruption_active: false,
+      interrupted_ticks: 0,
+      interruption_completed: true,
+    },
   }
 
   // The recorder plugin brought its own stream back inside the grace window,
@@ -313,6 +332,8 @@ module capture_resume {
       last_reason: REASON_INTERRUPTION_NOT_RESUMED,
       request_inflight: true,
       stalled_ticks: 0,
+      emitted_while_interrupted:
+        s.emitted_while_interrupted or s.interruption_active,
     },
   }
 
@@ -356,6 +377,8 @@ module capture_resume {
       last_reason: REASON_STALLED,
       request_inflight: true,
       stalled_ticks: 0,
+      emitted_while_interrupted:
+        s.emitted_while_interrupted or s.interruption_active,
     },
   }
 
@@ -375,6 +398,8 @@ module capture_resume {
       last_reason: REASON_STALLED,
       request_inflight: true,
       stalled_ticks: 0,
+      emitted_while_interrupted:
+        s.emitted_while_interrupted or s.interruption_active,
     },
   }
 
@@ -570,9 +595,27 @@ module capture_resume {
     // A latched resume request can never re-arm the post-interruption grace
     // window; `onInterruptionEnd` checks `_resumePending` first.
     s.resume_pending.implies(s.resume_deadline == NEVER),
-    // The watchdog never emits while an interruption is in progress: the audio
+    // The watchdog never EMITS while an interruption is in progress: the audio
     // session belongs to the call/alarm and a restart there would only fail.
-    s.interruption_active.implies(not(s.request_inflight) or s.resume_pending),
+    //
+    // This is stated over the emit EVENT, because that is what the sentence
+    // above claims. The previous encoding here was over an outstanding
+    // REQUEST (`interruption_active implies not request_inflight or
+    // resume_pending`), which is a different proposition and is refutable at
+    // depth 6; it now lives in `no_request_survives_into_interruption` below,
+    // among the defect invariants where it belongs.
+    //
+    // HONESTLY STRUCTURAL: no reachable state falsifies this. Every emitting
+    // `tick` branch sits behind `not(watchdog_stands_down(s))`, which is the
+    // early return at capture_resume_coordinator.dart:118, and
+    // `capture_error_emits` needs `stream_alive`, which `interruption_begin`
+    // clears and which nothing restores while `interruption_active` holds.
+    // The guard is the proof. NEGATION TEST: drop
+    // `not(watchdog_stands_down(s))` from `tick_stall_detected` and this is
+    // refuted at depth 5
+    // (user_starts_recording; tick_quiet; tick_quiet; interruption_begin;
+    // tick_stall_detected).
+    not(s.emitted_while_interrupted),
     // A deliberate stop is never treated as something to recover from.
     not(s.recording).implies(not(s.resume_pending)),
     // Emitting is idempotent under the latch: while `_resumePending` is set,
@@ -623,6 +666,25 @@ module capture_resume {
     s.rate_limited.implies(s.recent_resumes > 0 or not(s.resume_pending)),
   }
 
+  // DEFECT E - a request emitted BEFORE an interruption is not withdrawn when
+  // one begins. `_interruptionActive` gates future `tick` work
+  // (capture_resume_coordinator.dart:118) but nothing cancels the request the
+  // consumer is already holding, so `_handleResumeRequest` can call
+  // `restartRecording` while the audio session belongs to the call/alarm --
+  // exactly the restart the early return exists to avoid.
+  //
+  // Refuted at depth 6:
+  //   user_starts_recording (now=0, last_chunk_at=0)
+  //   tick_quiet            (now=1)
+  //   tick_quiet            (now=2)
+  //   tick_stall_detected   (now=3, emits, request_inflight=true)
+  //   capture_chunk         (clears resume_pending, NOT request_inflight)
+  //   interruption_begin    (interruption_active=true)
+  // Final state: interruption_active and request_inflight and not
+  // resume_pending.
+  val no_request_survives_into_interruption =
+    s.interruption_active.implies(not(s.request_inflight) or s.resume_pending)
+
   // ---------------------------------------------------------------------------
   // Liveness (needs `quint verify --temporal`)
   // ---------------------------------------------------------------------------
@@ -661,13 +723,32 @@ module capture_resume {
     s.consumer_stage == STAGE_IDLE,
   }
 
+  // An interruption that BEGAN, ENDED, and was absorbed without a resume
+  // request. The `interruption_completed` conjunct is the load-bearing one:
+  // without it this witness was satisfied by `user_starts_recording` alone --
+  // one step, no interruption anywhere in the trace -- and so was no evidence
+  // that the seamless path had been exercised at all.
+  //
+  // Reachable at depth 5:
+  //   user_starts_recording; interruption_begin; interruption_end_arms_grace;
+  //   plugin_self_resume; capture_chunk.
   val seamless_interruption_reached = and {
+    s.interruption_completed,
+    not(s.interruption_active),
     s.recording,
     s.stream_alive,
     not(s.resume_pending),
     s.resume_deadline == NEVER,
     s.emitted_count == 0,
     s.last_chunk_at != NEVER,
+  }
+
+  // DEFECT E counterexample shape: an interruption running with a resume
+  // request still outstanding at the consumer.
+  val request_survives_interruption_reached = and {
+    s.interruption_active,
+    s.request_inflight,
+    not(s.resume_pending),
   }
 
   // Absorbing state 1: latched resume, dead capture, idle consumer.

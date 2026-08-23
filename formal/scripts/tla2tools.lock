@@ -1,0 +1,29 @@
+# Pin for the TLC model checker used as the second engine over this
+# repository's Quint models. Read by formal/scripts/check-tlc.sh; the human
+# instructions are in formal/TLC.md.
+#
+# THE CHECKSUM BELOW IS NOT FILLED IN. It could not be: this file was written
+# in an environment with no network access, so the jar was never fetched and
+# never hashed. `check-tlc.sh` refuses to run until a real sha256 is recorded
+# here (or TLA2TOOLS_ALLOW_UNPINNED=1 is set for a throwaway local run).
+schema_version = 1
+
+[tla2tools]
+# The TLA+ tools are a single fat jar published as a GitHub release asset by
+# the TLA+ project. tlc2.TLC (the model checker), SANY (the parser) and the
+# TLA+ standard modules are all inside it; there is no separate download.
+name = "tla2tools.jar"
+version = "1.8.0"
+source = "https://github.com/tlaplus/tlaplus"
+url = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+# Fill this in with the output of `sha256sum tla2tools.jar` after the first
+# fetch, and commit the change in the same pull request as the run it made
+# possible. Until then every TLC result from this repository is unpinned and
+# unreproducible.
+sha256 = "UNPINNED-fill-from-sha256sum-on-first-fetch"
+# Where check-tlc.sh looks for the jar when TLA2TOOLS_JAR is not set.
+install_path = "formal/tools/tla2tools.jar"
+# The manifests pin java = "21" under [toolchain]. TLA+ 1.8.0 needs 11+.
+java_minimum = 17
+java_pinned = 21
+verification_status = "never fetched, never hashed, never executed"
