@@ -3700,6 +3700,31 @@ class AppController implements MfaGateController {
 
   Future<void> stopPlayback() => _playback.stop();
 
+  /// Play one segment on its own — what tapping a row in the clip list does.
+  Future<void> playSegment(RecordingSegment segment) async {
+    await _playback.playSegment(segment);
+  }
+
+  /// Scrub to a position on the stitched playback timeline.
+  Future<void> seekPlayback(Duration position) => _playback.seek(position);
+
+  /// Resume after a pause. Distinct from the `play*` methods, which each build
+  /// a new playlist.
+  Future<void> resumePlayback() => _playback.resume();
+
+  /// Segment id at [index] on the current playback timeline, or null when there
+  /// is no such entry — lets the clip list mark the row that is playing.
+  String? playbackSegmentIdAt(int? index) {
+    if (index == null) {
+      return null;
+    }
+    final entries = _playback.timeline.entries;
+    if (index < 0 || index >= entries.length) {
+      return null;
+    }
+    return entries[index].segmentId;
+  }
+
   Future<void> saveRangePermanently({
     required DateTime startedAtUtc,
     required DateTime endedAtUtc,

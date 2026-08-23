@@ -28,6 +28,7 @@ import 'src/models/cloud_provider.dart';
 import 'src/models/consent.dart';
 import 'src/models/context_trigger.dart';
 import 'src/models/recording_schedule.dart';
+import 'src/models/recording_segment.dart';
 import 'src/models/storage_estimate.dart';
 import 'src/models/transfer_gate_status.dart';
 import 'src/models/upload_network_policy.dart';
@@ -1158,7 +1159,13 @@ class _SettingsPageState extends State<SettingsPage> {
           viewModel: viewModel,
           onPlay: widget.controller.playLocalWindow,
           onPausePlayback: widget.controller.pausePlayback,
+          onResumePlayback: widget.controller.resumePlayback,
           onStopPlayback: widget.controller.stopPlayback,
+          onPlaySegment: widget.controller.playSegment,
+          onSeek: widget.controller.seekPlayback,
+          activeSegmentId: widget.controller.playbackSegmentIdAt(
+            viewModel.playback.currentIndex,
+          ),
           onSendAlert: widget.controller.sendManualAlert,
           earliestLocalUtc: widget.controller.earliestLocalSegmentUtc,
           onPlayRange: (startUtc, endUtc, loop) => widget.controller.playRange(
@@ -1601,7 +1608,11 @@ class _PlaybackView extends StatefulWidget {
     required this.viewModel,
     required this.onPlay,
     required this.onPausePlayback,
+    required this.onResumePlayback,
     required this.onStopPlayback,
+    required this.onPlaySegment,
+    required this.onSeek,
+    required this.activeSegmentId,
     required this.onSendAlert,
     required this.earliestLocalUtc,
     required this.onPlayRange,
@@ -1611,8 +1622,19 @@ class _PlaybackView extends StatefulWidget {
   final AppViewModel viewModel;
   final VoidCallback onPlay;
   final VoidCallback onPausePlayback;
+  final VoidCallback onResumePlayback;
   final VoidCallback onStopPlayback;
   final VoidCallback onSendAlert;
+
+  /// Play one clip on its own — what tapping a row in the clip list does.
+  final void Function(RecordingSegment segment) onPlaySegment;
+
+  /// Scrub to a position on the stitched playback timeline.
+  final void Function(Duration position) onSeek;
+
+  /// Id of the clip currently under the playhead, or null when nothing is
+  /// loaded. The clip list marks that row as active.
+  final String? activeSegmentId;
 
   /// Earliest local audio available, for clamping the range picker.
   final DateTime? earliestLocalUtc;
@@ -1709,6 +1731,17 @@ class _PlaybackViewState extends State<_PlaybackView> {
                   ),
                 ],
               ),
+              if (playback.isLoaded) ...[
+                const SizedBox(height: 8),
+                _PlaybackScrubber(
+                  position: playback.position,
+                  duration: playback.duration,
+                  isPlaying: playback.isPlaying,
+                  onSeek: widget.onSeek,
+                  onResume: widget.onResumePlayback,
+                  onPause: widget.onPausePlayback,
+                ),
+              ],
               const SizedBox(height: 16),
               Wrap(
                 spacing: 8,
@@ -1826,6 +1859,9 @@ class _PlaybackViewState extends State<_PlaybackView> {
                     statusTooltip: segment.isPermanentlySaved
                         ? 'Permanently saved'
                         : null,
+                    onTap: () => widget.onPlaySegment(segment),
+                    isActive: segment.id == widget.activeSegmentId,
+                    isPlaying: playback.isPlaying,
                   ),
             ],
           ),
@@ -5311,6 +5347,9 @@ class _SegmentListItem extends StatelessWidget {
     required this.trailing,
     this.statusIcon,
     this.statusTooltip,
+    this.onTap,
+    this.isActive = false,
+    this.isPlaying = false,
   });
 
   final String title;
@@ -5319,53 +5358,215 @@ class _SegmentListItem extends StatelessWidget {
   final IconData? statusIcon;
   final String? statusTooltip;
 
+  /// Tapping the row plays this clip. Null leaves the row inert — the same
+  /// widget is also used as a read-only status list elsewhere.
+  final VoidCallback? onTap;
+
+  /// True when this row is the clip currently under the playhead.
+  final bool isActive;
+
+  /// True when the active clip is advancing rather than paused. Only read when
+  /// [isActive] is true.
+  final bool isPlaying;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.audio_file_outlined, color: theme.colorScheme.primary),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+    final accent = isActive
+        ? theme.colorScheme.onPrimaryContainer
+        : theme.colorScheme.primary;
+    final leadingIcon = isActive
+        ? (isPlaying ? Icons.pause_circle_filled : Icons.play_circle_fill)
+        : Icons.audio_file_outlined;
+    final content = ConstrainedBox(
+      // A tap target the finger can actually find.
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Icon(leadingIcon, color: accent),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: isActive
+                        ? TextStyle(color: theme.colorScheme.onPrimaryContainer)
+                        : null,
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          if (statusIcon != null) ...[
-            Tooltip(
-              message: statusTooltip ?? '',
-              child: Icon(
-                statusIcon,
-                size: 18,
-                color: theme.colorScheme.primary,
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: isActive
+                          ? theme.colorScheme.onPrimaryContainer
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 12),
+            if (statusIcon != null) ...[
+              Tooltip(
+                message: statusTooltip ?? '',
+                child: Icon(statusIcon, size: 18, color: accent),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Text(
+              trailing,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: isActive ? theme.colorScheme.onPrimaryContainer : null,
+              ),
+            ),
           ],
-          Text(trailing, style: theme.textTheme.labelLarge),
-        ],
+        ),
       ),
+    );
+    final card = Material(
+      color: isActive
+          ? theme.colorScheme.primaryContainer
+          : theme.colorScheme.surfaceContainerLowest,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: isActive
+              ? theme.colorScheme.primary
+              : theme.colorScheme.outlineVariant,
+        ),
+      ),
+      child: onTap == null
+          ? content
+          : InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: onTap,
+              child: content,
+            ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: onTap == null
+          ? card
+          : Semantics(
+              button: true,
+              selected: isActive,
+              label: isActive
+                  ? 'Playing this clip. Tap to restart it.'
+                  : 'Play this clip',
+              child: card,
+            ),
+    );
+  }
+}
+
+/// Transport and scrubber for the stitched playback timeline.
+///
+/// While a drag is in flight the slider shows the drag value rather than the
+/// incoming position stream — otherwise the reported position fights the
+/// user's thumb and the handle snaps backwards mid-gesture.
+class _PlaybackScrubber extends StatefulWidget {
+  const _PlaybackScrubber({
+    required this.position,
+    required this.duration,
+    required this.isPlaying,
+    required this.onSeek,
+    required this.onResume,
+    required this.onPause,
+  });
+
+  final Duration position;
+  final Duration duration;
+  final bool isPlaying;
+
+  /// Seek to a timeline position. Clamping is the service's job, so values
+  /// outside `[0, duration]` are passed through as-is.
+  final void Function(Duration position) onSeek;
+  final VoidCallback onResume;
+  final VoidCallback onPause;
+
+  @override
+  State<_PlaybackScrubber> createState() => _PlaybackScrubberState();
+}
+
+class _PlaybackScrubberState extends State<_PlaybackScrubber> {
+  static const Duration _skip = Duration(seconds: 15);
+
+  /// Set only while the user is dragging the handle.
+  double? _dragMillis;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final maxMillis = widget.duration.inMilliseconds.toDouble();
+    // A Slider whose min equals its max asserts, so a duration that is not
+    // known yet gets an inert track instead of a crash.
+    final hasSpan = maxMillis > 0;
+    final upper = hasSpan ? maxMillis : 0.0;
+    final streamMillis = widget.position.inMilliseconds.toDouble().clamp(
+      0.0,
+      upper,
+    );
+    final valueMillis = (_dragMillis ?? streamMillis).clamp(0.0, upper);
+    final shown = Duration(milliseconds: valueMillis.round());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Slider(
+          value: valueMillis,
+          max: hasSpan ? maxMillis : 1.0,
+          label: _formatDuration(shown),
+          onChanged: hasSpan
+              ? (value) => setState(() => _dragMillis = value)
+              : null,
+          onChangeEnd: (value) {
+            setState(() => _dragMillis = null);
+            widget.onSeek(Duration(milliseconds: value.round()));
+          },
+        ),
+        Row(
+          children: [
+            Text(
+              _formatDuration(shown),
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontFeatures: const [ui.FontFeature.tabularFigures()],
+              ),
+            ),
+            const Spacer(),
+            IconButton(
+              tooltip: 'Skip back 15 seconds',
+              onPressed: () => widget.onSeek(shown - _skip),
+              icon: const Icon(Icons.fast_rewind),
+            ),
+            IconButton.filled(
+              tooltip: widget.isPlaying ? 'Pause playback' : 'Resume playback',
+              onPressed: widget.isPlaying ? widget.onPause : widget.onResume,
+              icon: Icon(widget.isPlaying ? Icons.pause : Icons.play_arrow),
+            ),
+            IconButton(
+              tooltip: 'Skip forward 15 seconds',
+              onPressed: () => widget.onSeek(shown + _skip),
+              icon: const Icon(Icons.fast_forward),
+            ),
+            const Spacer(),
+            Text(
+              _formatDuration(widget.duration),
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontFeatures: const [ui.FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
