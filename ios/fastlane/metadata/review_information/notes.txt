@@ -10,11 +10,10 @@ How to test (no account required to record)
 2. Tap Start. A live waveform/level appears and one-minute clips begin saving.
 3. Lock the device — recording continues under the "audio" background mode
    (this is the core feature). Unlock; the clips list shows captured segments.
-4. Tap Stop.
-5. To hear it back, use "Play Local Window": drag the range slider to pick a
-   time window from the rolling buffer and tap Play Local Window. Playback is
-   window-based, not per-file — the clips list is a status view of what is on
-   disk, and its rows are not tappable in this build.
+4. Tap Stop. The clips list under Playback shows the captured clips.
+5. To hear it back, tap a clip in that list to play it, and drag the scrubber
+   under the player to move within it. "Play Local Window" and the range picker
+   still play across the whole rolling buffer if you want a wider window.
 
 Background audio justification (UIBackgroundModes: audio)
 - The app's purpose is continuous capture, including while the screen is locked
