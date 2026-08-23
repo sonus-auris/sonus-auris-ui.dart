@@ -10,7 +10,11 @@ How to test (no account required to record)
 2. Tap Start. A live waveform/level appears and one-minute clips begin saving.
 3. Lock the device — recording continues under the "audio" background mode
    (this is the core feature). Unlock; the clips list shows captured segments.
-4. Tap Stop. Play a clip back from the list.
+4. Tap Stop.
+5. To hear it back, use "Play Local Window": drag the range slider to pick a
+   time window from the rolling buffer and tap Play Local Window. Playback is
+   window-based, not per-file — the clips list is a status view of what is on
+   disk, and its rows are not tappable in this build.
 
 Background audio justification (UIBackgroundModes: audio)
 - The app's purpose is continuous capture, including while the screen is locked
@@ -23,8 +27,13 @@ Permissions
 - Bluetooth: OPTIONAL — only to notice nearby devices for scheduled-capture prompts.
 
 Cloud / accounts
-- Backup goes to user-connected storage or Sonus Auris ciphertext storage;
-  recordings are encrypted on-device and the service cannot decrypt them.
+- Backup goes to user-connected storage or Sonus Auris ciphertext storage.
+  Recordings are encrypted on the device before upload (AES-256-GCM per
+  segment, key wrapped to the device's Keychain-held master key), so the
+  service stores ciphertext it cannot decrypt. The local rolling window itself
+  is stored as plain WAV inside the app's own sandbox container, protected by
+  iOS file protection rather than by app-level encryption; this is disclosed to
+  the user in the in-app consent copy.
 - If you need to exercise the optional backend (alerts/links), contact us for a
   demo configuration; it is not required to evaluate the core recording feature.
 - Account creation and sign-in use a one-time six-digit Supabase email code; the
