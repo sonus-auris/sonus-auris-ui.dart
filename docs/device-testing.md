@@ -294,34 +294,6 @@ adb connect "$target"
 adb devices -l
 ```
 
-### The committed reconnect script
-
-That snippet now lives in the repo as
-`scripts/device-lab/connect-wireless-android.sh`. It follows the procedure above
-and then *verifies* rather than assumes: it refuses an `emulator-` serial and an
-emulated runtime (`ro.kernel.qemu`), waits for `state=device`, and writes
-`transport=adb-tls-wireless` into its evidence directory. Human-facing output
-goes to stderr and the resolved serial is the only thing on stdout, so it can be
-captured directly.
-
-```bash
-# First time only, while the pairing dialog is open on the phone.
-bash scripts/device-lab/connect-wireless-android.sh pair \
-  --pair-host 192.168.1.42:41234 --pair-code 123456
-
-# Every run after that. mDNS finds the rotated connect port; --host <ip:port> or
-# SONUS_ANDROID_WIRELESS_HOST override the discovery.
-serial="$(bash scripts/device-lab/connect-wireless-android.sh connect)"
-
-# Then drive the existing non-destructive harness over the wireless serial.
-ANDROID_SERIAL="$serial" bash scripts/device-lab/android-attached-smoke.sh
-```
-
-Re-running `connect` when the link is already up is a no-op, and never re-pairs.
-The parsing and classification logic runs with no adb and no handset via
-`bash scripts/device-lab/connect-wireless-android.sh --self-test` and
-`python3 tests/ci/wireless-android-connect.test.py`.
-
 **Fixed port (optional).** Once you are connected wirelessly, you can ask adbd to
 also listen on a stable port, which removes the port hunt until the next reboot:
 

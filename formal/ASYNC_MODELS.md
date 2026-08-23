@@ -15,6 +15,10 @@ discovered through their own manifests, `realtime_connection.fm.toml` and
 | `capture_resume.qnt` | `capture_resume` | `capture_resume.fm.toml` |
 | `capture_resume_test.qnt` | `capture_resume_test` | — |
 
+Every named invariant and witness in both models is subject to the rule in
+[`VACUITY.md`](VACUITY.md): an invariant needs a witness or a negation test,
+and a witness that is never reached fails the run.
+
 ## Verification status
 
 **Nothing in this directory's async models has been typechecked, run, tested or
@@ -76,6 +80,7 @@ npx --yes --package="$QUINT_PACKAGE" quint run \
     stall_resume_reached \
     healthy_auto_restart_reached \
     seamless_interruption_reached \
+    request_survives_interruption_reached \
     dead_resume_latch_reached \
     rate_limited_latch_reached \
     swallowed_restart_failure_reached \
@@ -108,7 +113,8 @@ done
 
 for INV in watchdog_makes_progress resume_latch_has_an_owner \
            recording_intent_is_live interruption_is_bounded \
-           rate_limit_defers_rather_than_absorbs; do
+           rate_limit_defers_rather_than_absorbs \
+           no_request_survives_into_interruption; do
   npx --yes --package="$QUINT_PACKAGE" quint verify \
     formal/capture_resume.qnt \
     --main=capture_resume \
@@ -478,11 +484,57 @@ right:
 
 1. a latched resume request can never re-arm the post-interruption grace window
    (`onInterruptionEnd` checks `_resumePending` before setting `_resumeDeadline`);
-2. the watchdog never emits while an interruption is in progress — the audio
+2. the watchdog never **emits** while an interruption is in progress — the audio
    session belongs to the call or alarm and a restart there would only fail;
 3. a deliberate `stop()` is never treated as something to recover from;
 4. one latch produces at most one request: while `_resumePending` is set,
    `onCaptureError` and every emitting `tick` branch are suppressed.
+
+#### Conjunct 2: which property, and why it moved
+
+Conjunct 2 used to be encoded as
+
+```
+s.interruption_active.implies(not(s.request_inflight) or s.resume_pending)
+```
+
+which is a statement about an **outstanding request**, not about an **emit**.
+The two come apart, and the encoded one is false. It is refutable at **depth
+6**:
+
+```
+user_starts_recording   now=0, last_chunk_at=0
+tick_quiet              now=1
+tick_quiet              now=2
+tick_stall_detected     now=3; emits; request_inflight = true
+capture_chunk           clears resume_pending, NOT request_inflight
+interruption_begin      interruption_active = true
+```
+
+Final state: `interruption_active ∧ request_inflight ∧ ¬resume_pending`.
+
+Both facts are true of the shipped code, so both are now stated, separately:
+
+- **Conjunct 2 is now `not(s.emitted_while_interrupted)`**, a ghost set by every
+  emitting action that runs while `_interruptionActive` holds. This says what
+  the prose says. It is **honestly structural**: every emitting `tick` branch
+  sits behind `not(watchdog_stands_down(s))` — the early return at
+  `capture_resume_coordinator.dart:118` — and `onCaptureError` needs a live
+  stream, which `interruption_begin` kills and nothing restores while the
+  interruption holds. The guard is the proof, and the model records the
+  negation test that would refute it (drop the guard from
+  `tick_stall_detected`; refuted at depth 5).
+- **`no_request_survives_into_interruption`** is the original expression, moved
+  verbatim into the defect invariants with the trace above. It is a real
+  finding: `_interruptionActive` gates future `tick` work but does not withdraw
+  the request the consumer is already holding, so `_handleResumeRequest` can
+  call `restartRecording` while the audio session belongs to the call or alarm
+  — precisely the restart the early return exists to avoid. Witness:
+  `request_survives_interruption_reached`.
+
+The judgement call: the prose was the specification, so the prose keeps the
+must-pass slot and the encoding that contradicted it becomes a named defect
+rather than being deleted or weakened.
 
 ### Expected to fail (defect invariants)
 
@@ -545,6 +597,13 @@ or a restart is in progress.
 > rest of the night. Trace:
 > `interruptionThatNeverEndsFreezesTheWatchdogTest`.
 
+**`no_request_survives_into_interruption`** — an interruption may not begin
+while a resume request the consumer has not yet handled is still outstanding.
+Refuted at depth 6 by the trace under "Conjunct 2" above. The fix is for
+`onInterruptionBegin` to withdraw the pending request (or for
+`_handleResumeRequest` to re-check `_interruptionActive` before calling
+`restartRecording`), not for the invariant to be weakened.
+
 **`rate_limit_defers_rather_than_absorbs`** — if the suppression branch has
 fired, either the 60-second window is still occupied or nothing is latched.
 
@@ -598,12 +657,24 @@ and on `restart_start_succeeds`.
 | `interruption_resume_reached` | the grace window expiring unresumed |
 | `stall_resume_reached` | the generic silence watchdog |
 | `healthy_auto_restart_reached` | emit -> restart -> `start()` clears the latch |
-| `seamless_interruption_reached` | a short interruption that never emits |
+| `seamless_interruption_reached` | an interruption that began, ended and was absorbed with no emit — reachable at depth 5 |
 | `dead_resume_latch_reached` | latched, capture dead, consumer idle |
 | `rate_limited_latch_reached` | the suppression branch left a latch behind |
 | `swallowed_restart_failure_reached` | intent alive, capture dead, no owner |
 | `interruption_never_ends_reached` | the missing `onInterruptionEnd` |
 | `watchdog_stalled_reached` | the bounded-stall counter blown |
+| `request_survives_interruption_reached` | a resume request still outstanding when an interruption begins (defect E) |
+
+`seamless_interruption_reached` was previously satisfiable by
+`user_starts_recording` alone — one step, with no interruption anywhere in the
+trace — so it was no evidence at all that the seamless path had been exercised.
+It now requires the ghost `interruption_completed`, set only by an
+`onInterruptionEnd` action, so it can hold only after an interruption edge-pair
+actually completed. Reachable at depth 5:
+`user_starts_recording; interruption_begin; interruption_end_arms_grace;
+plugin_self_resume; capture_chunk`. Every witness in this table is subject to
+the reachability rule in `formal/VACUITY.md`: a witness that never fires fails
+the run.
 
 ---
 

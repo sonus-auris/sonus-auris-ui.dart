@@ -67,6 +67,37 @@ sidecar partial failure and retry, restart-visible upload retry, stale-result
 suppression, free-space deletion, deadline deletion, and crashes at two journal
 stages.
 
+### What property 1 does and does not say
+
+Property 1 above — `no_plaintext_egress` — is an **encoding invariant, not a
+proof about the system.** State this plainly wherever the result is quoted.
+
+`network_sent: true` is assigned in exactly one place in the model,
+`send_audio_ciphertext`, on the same line as `network_sent_encrypted: true`.
+A state in which plaintext is on the wire is therefore not representable, and
+the invariant is the literal `true`. It holds because the model has no
+plaintext-egress transition to check, not because a guard rejects one.
+
+What actually keeps plaintext off the wire is a dataflow fact about the Dart:
+the uploader is handed the sealed ciphertext handle produced by the segment
+sealer, and no code path hands it the plaintext file. That is enforced by types
+and review, and this model neither checks nor could check it.
+
+To convert this into a real property, add a guarded egress action that assigns
+`network_sent: true, network_sent_encrypted: false` — for example an upload
+started before `sealed_generation == active_generation` — and require that
+`no_plaintext_egress` is refuted at depth 3 once it exists and holds once the
+guard is in place. Until then, treat a green run on property 1 as saying
+nothing.
+
+The one thing that has been added is the witness `ciphertext_egress_reached`,
+which requires `network_sent && network_sent_encrypted` and a remote object.
+It does not make the invariant falsifiable, but it does establish that the
+egress path was exercised at all — previously the property could be evaluated
+only in states where `network_sent` is trivially false, which is vacuity of a
+second, quieter kind. The estate-wide rule this instance falls under is written
+up in `formal/VACUITY.md`.
+
 ## Exact bounds and claim strength
 
 This is a finite design model, not yet a proof that every Dart execution refines
