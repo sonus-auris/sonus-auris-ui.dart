@@ -22,7 +22,7 @@ on:
         type: string
         required: false
       build_number:
-        description: Unique App Store build number (blank uses this workflow run number)
+        description: Unique App Store build number (blank derives run_number*100+run_attempt)
         type: string
         required: false
 
@@ -84,7 +84,12 @@ jobs:
       SONUS_SUPABASE_URL: ${{ secrets.SONUS_SUPABASE_URL }}
       SONUS_SUPABASE_ANON_KEY: ${{ secrets.SONUS_SUPABASE_ANON_KEY }}
       SONUS_BUILD_NAME: ${{ inputs.build_name }}
-      SONUS_BUILD_NUMBER: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
+      # Same build number scheme as .github/workflows/android-release.yml:
+      # run_number * 100 + run_attempt. github.run_number alone is NOT
+      # re-run safe, and App Store Connect rejects a duplicate CFBundleVersion
+      # within a marketing version. See docs/mobile-ci.md.
+      SONUS_BUILD_NUMBER: ${{ inputs.build_number != '' && inputs.build_number || github.run_number * 100 + github.run_attempt }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -112,6 +117,13 @@ jobs:
           fi
           [[ "$SONUS_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::build_number must be a positive integer"
+            exit 1
+          }
+          # run_number*100+run_attempt only stays monotonic while run_attempt
+          # fits the two reserved digits. 100 re-runs of one run never happens,
+          # but fail loudly rather than silently emit a colliding versionCode.
+          (( RUN_ATTEMPT <= 99 )) || {
+            echo "::error::run_attempt ${RUN_ATTEMPT} exceeds 99; pass an explicit build_number"
             exit 1
           }
 
@@ -192,3 +204,5 @@ jobs:
           [[ -z "${SIGNING_KEYCHAIN_PATH:-}" ]] || security delete-keychain "$SIGNING_KEYCHAIN_PATH" || true
           [[ -z "${SIGNING_CERT_PATH:-}" ]] || rm -f "$SIGNING_CERT_PATH"
           [[ -z "${SIGNING_PROFILE_PATH:-}" ]] || rm -f "$SIGNING_PROFILE_PATH"
+          # Written by scripts/release/ios-build-ipa.sh; carries the team id.
+          rm -f ios/Flutter/Signing.xcconfig

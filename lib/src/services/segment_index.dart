@@ -154,6 +154,7 @@ class SegmentIndex {
   Future<String> createSegmentPath(
     DateTime startedAtUtc, {
     String extension = '.m4a',
+    String? segmentId,
   }) async {
     final dir = await segmentsDirectory;
     final year = startedAtUtc.year.toString().padLeft(4, '0');
@@ -169,7 +170,7 @@ class SegmentIndex {
         : '.$extension';
     return p.join(
       nestedDir.path,
-      '${safeSegmentId(startedAtUtc)}$normalizedExtension',
+      '${segmentId ?? safeSegmentId(startedAtUtc)}$normalizedExtension',
     );
   }
 
@@ -203,9 +204,12 @@ class SegmentIndex {
       final startedAtUtc = endedAtUtc.subtract(
         Duration(minutes: fallbackSegmentMinutes.clamp(1, 60)),
       );
+      final recoveredId = p.basenameWithoutExtension(entity.path);
       recovered.add(
         RecordingSegment(
-          id: safeSegmentId(startedAtUtc),
+          id: recoveredId.trim().isEmpty
+              ? safeSegmentId(startedAtUtc)
+              : recoveredId,
           startedAtUtc: startedAtUtc,
           endedAtUtc: endedAtUtc,
           localPath: entity.path,

@@ -435,6 +435,25 @@ module segment_lifecycle {
     ),
   }
 
+  // HONESTLY STRUCTURAL — this is an ENCODING invariant, not a proof about the
+  // Dart. `network_sent: true` is assigned in exactly one place,
+  // `send_audio_ciphertext`, on the same line as `network_sent_encrypted:
+  // true`, so a state with plaintext on the wire is not representable and this
+  // conjunct is the literal `true`. It does not prove that the uploader
+  // encrypts; it records that the model has no plaintext-egress transition to
+  // check.
+  //
+  // What actually guarantees it in production: the upload path takes the
+  // sealed ciphertext handle produced by the segment sealer, and no code path
+  // hands the uploader the plaintext file. That is a dataflow fact about
+  // `segment_upload_state_machine.dart`, and it is enforced by review and by
+  // types, not by this model.
+  //
+  // NEGATION TEST: add an egress action that assigns
+  // `network_sent: true, network_sent_encrypted: false` (say, an upload
+  // started before `sealed_generation == active_generation`). This invariant
+  // must then be refuted at depth 3. Until such an action exists, a green run
+  // here is worth nothing. See formal/VACUITY.md.
   val no_plaintext_egress =
     not(s.network_sent) or s.network_sent_encrypted
 
@@ -526,5 +545,16 @@ module segment_lifecycle {
     s.retention_error_recorded,
     s.status == STATUS_FAILED,
     not(s.index_local_present),
+  }
+
+  // Reachability obligation for `no_plaintext_egress`. It does not make that
+  // invariant falsifiable -- nothing can, without a plaintext-egress action --
+  // but it does establish that the egress path was exercised at all, so the
+  // invariant is at least evaluated in a state where `network_sent` holds
+  // rather than only in states where it is trivially false. See VACUITY.md.
+  val ciphertext_egress_reached = and {
+    s.network_sent,
+    s.network_sent_encrypted,
+    s.remote_objects.contains(LOGICAL_REMOTE_OBJECT),
   }
 }

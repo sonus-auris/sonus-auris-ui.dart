@@ -14,6 +14,8 @@ import '../models/app_config.dart';
 import 'keyword_quality_boost.dart';
 import '../models/recorder_snapshot.dart';
 import '../models/recording_segment.dart';
+import '../models/segment_block_identity.dart';
+import '../models/segment_handoff_timeline.dart';
 import 'acoustic/acoustic_pipeline.dart';
 import 'acoustic/spectral_features.dart';
 import 'acoustic_analyzer.dart';
@@ -27,16 +29,34 @@ const bool _kInterruptionResumeDisabled = bool.fromEnvironment(
   'SONUS_DISABLE_INTERRUPTION_RESUME',
 );
 
+class RecordingHandoffResult {
+  const RecordingHandoffResult({
+    required this.handoffId,
+    required this.fromCaptureSessionId,
+    required this.toCaptureSessionId,
+    required this.overlap,
+  });
+
+  final String handoffId;
+  final String fromCaptureSessionId;
+  final String toCaptureSessionId;
+  final Duration overlap;
+}
+
 class SegmentRecorder {
   SegmentRecorder({
     AudioRecorder? recorder,
+    AudioRecorder Function()? recorderFactory,
     required SegmentIndex segmentIndex,
     AcousticAnalyzer? analyzer,
     Uuid? uuid,
     bool? autoResumeAfterInterruption,
     CaptureResumeCoordinator? resumeCoordinator,
   }) : this._(
-         recorder ?? AudioRecorder(),
+         recorder ?? (recorderFactory ?? AudioRecorder.new)(),
+         recorder == null
+             ? (recorderFactory ?? AudioRecorder.new)
+             : recorderFactory,
          segmentIndex,
          analyzer ?? AcousticAnalyzer(),
          uuid ?? const Uuid(),
@@ -49,13 +69,15 @@ class SegmentRecorder {
 
   SegmentRecorder._(
     this._recorder,
+    this._recorderFactory,
     this._segmentIndex,
     this._analyzer,
     this._uuid,
     this._resume,
   );
 
-  final AudioRecorder _recorder;
+  AudioRecorder _recorder;
+  final AudioRecorder Function()? _recorderFactory;
   InputDevice? _preferredInputDevice;
   final SegmentIndex _segmentIndex;
   final AcousticAnalyzer _analyzer;
@@ -82,6 +104,8 @@ class SegmentRecorder {
   WavSegmentWriter? _writer;
   DateTime? _writerStartedAtUtc;
   String? _writerPath;
+  SegmentBlockIdentity? _writerSegmentIdentity;
+  DateTime? _lastFinalizedSegmentEndedAtUtc;
   Uint8List _overlapBytes = Uint8List(0);
   Uint8List _remainderBytes = Uint8List(0);
   int _currentOverlapSamples = 0;
@@ -93,6 +117,10 @@ class SegmentRecorder {
   DateTime? _lastCommotionAlertUtc;
   bool _running = false;
   bool _stopping = false;
+  bool _handoffInProgress = false;
+  String? _handoffId;
+  String? _handoffFromCaptureSessionId;
+  int _handoffOverlapMillis = 0;
   _AudioDsp? _dsp;
 
   // Capture-rate geometry. The mic may run faster than [AppConfig.sampleRate]
@@ -229,37 +257,9 @@ class SegmentRecorder {
       _resetCaptureState(config);
       _running = true;
       if (_analysisActive) {
-        await _analyzer.start(
-          sampleRate: config.analyzerSampleRate,
-          fftSize: config.analyzerFftSize,
-          flags: AcousticDetectorFlags(
-            snore: config.snoreDetectionEnabled,
-            sleep: config.sleepAnalysisEnabled,
-            sleepCycleAlarms: config.sleepCycleAlarmsEnabled,
-            sleepCycleMinutesByIndex: config.sleepCycleMinutesByIndex,
-            sleepMotionSignal: config.sleepMotionSensorConsent,
-            sleepAmbientLightSignal: config.sleepAmbientLightConsent,
-            sleepPhoneContextSignal: config.sleepPhoneContextConsent,
-            music: config.musicDetectionEnabled,
-            speech: config.speechDetectionEnabled,
-          ),
-          captureSessionId: _captureSessionId ?? '',
-        );
+        await _startAnalyzer(config);
       }
-      final stream = await _recorder.startStream(
-        RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: _captureRate,
-          numChannels: config.channels,
-          // Music capture keeps dynamics: platform AGC/denoise default off.
-          autoGain: config.autoGain,
-          echoCancel: false,
-          noiseSuppress: config.noiseSuppress,
-          audioInterruption: AudioInterruptionMode.pauseResume,
-          streamBufferSize: _streamBufferSize(config),
-          device: _preferredInputDevice,
-        ),
-      );
+      final stream = await _recorder.startStream(_recordConfig(config));
       _streamDone = Completer<void>();
       _recordStreamSubscription = stream
           .asyncMap(_handlePcmBytes)
@@ -269,7 +269,7 @@ class SegmentRecorder {
               // A stream error mid-recording (e.g. media services reset) is a
               // recoverable death, not a deliberate stop: ask to restart while
               // the coordinator still considers us recording.
-              if (!_stopping) {
+              if (!_stopping && !_handoffInProgress) {
                 _resume.onCaptureError(DateTime.now().toUtc());
               }
               _snapshot.add(
@@ -292,19 +292,7 @@ class SegmentRecorder {
           activeSegmentStartedAtUtc: _captureStartedAtUtc,
         ),
       );
-      await _amplitudeSubscription?.cancel();
-      _amplitudeSubscription = _recorder
-          .onAmplitudeChanged(const Duration(milliseconds: 500))
-          .listen((amplitude) {
-            final current = _snapshot.value;
-            _snapshot.add(
-              current.copyWith(
-                averageDb: amplitude.current,
-                peakDb: amplitude.max,
-                error: null,
-              ),
-            );
-          });
+      await _startAmplitudeMonitoring();
       await _startResumeGuard();
     } catch (error) {
       _running = false;
@@ -312,6 +300,235 @@ class SegmentRecorder {
       _snapshot.add(
         const RecorderSnapshot.idle().copyWith(error: error.toString()),
       );
+      rethrow;
+    }
+  }
+
+  /// Applies a new capture configuration without first tearing down the live
+  /// microphone. A replacement recorder is opened and buffered, both recorders
+  /// run for a bounded overlap, and only then is the old stream finalized.
+  ///
+  /// If the replacement cannot produce audio, the existing recorder is left
+  /// untouched. If a later commit step fails, the prior configuration is
+  /// restarted before the error is surfaced.
+  Future<RecordingHandoffResult> reconfigure(AppConfig next) async {
+    final previous = _config;
+    final factory = _recorderFactory;
+    if (!_running || previous == null) {
+      throw StateError('Recording must be live before it can be reconfigured.');
+    }
+    if (_handoffInProgress) {
+      throw StateError('A recording configuration handoff is already running.');
+    }
+    if (factory == null) {
+      throw StateError(
+        'This recorder was injected without a replacement-recorder factory, so a parallel handoff is unavailable.',
+      );
+    }
+
+    _handoffInProgress = true;
+    final oldRecorder = _recorder;
+    final oldCaptureSessionId = _captureSessionId ?? '';
+    final oldCaptureStartedAtUtc = _captureStartedAtUtc;
+    final oldSequenceBeforeStop = _sequence;
+    final candidate = factory();
+    StreamSubscription<dynamic>? candidateSubscription;
+    final firstChunk = Completer<void>();
+    final candidateDone = Completer<void>();
+    final buffered = <Uint8List>[];
+    var bufferedBytes = 0;
+    var committed = false;
+    var candidateClosed = false;
+    Object? candidateError;
+    var processingTail = Future<void>.value();
+    var oldStopped = false;
+
+    void enqueue(Uint8List bytes) {
+      processingTail = processingTail
+          .then((_) => _handlePcmBytes(bytes))
+          .catchError((Object error) {
+            if (!_stopping) {
+              _resume.onCaptureError(DateTime.now().toUtc());
+            }
+            _snapshot.add(
+              _snapshot.value.copyWith(
+                isRecording: false,
+                isStarting: false,
+                error: error.toString(),
+              ),
+            );
+          });
+    }
+
+    try {
+      final permitted = await candidate.hasPermission(request: true);
+      if (!permitted) {
+        throw StateError('Microphone permission was not granted.');
+      }
+      if (!await candidate.isEncoderSupported(AudioEncoder.pcm16bits)) {
+        throw StateError(
+          'PCM16 stream recording is not supported for the replacement recorder.',
+        );
+      }
+      final stream = await candidate.startStream(_recordConfig(next));
+      final maxBufferedBytes =
+          next.effectiveCaptureSampleRate * next.channels * 2 * 8;
+      candidateSubscription = stream.listen(
+        (bytes) {
+          final copy = Uint8List.fromList(bytes);
+          if (!firstChunk.isCompleted) {
+            firstChunk.complete();
+          }
+          if (committed) {
+            enqueue(copy);
+            return;
+          }
+          buffered.add(copy);
+          bufferedBytes += copy.length;
+          while (bufferedBytes > maxBufferedBytes && buffered.length > 1) {
+            bufferedBytes -= buffered.removeAt(0).length;
+          }
+        },
+        onError: (Object error) {
+          candidateError = error;
+          candidateClosed = true;
+          if (!firstChunk.isCompleted) {
+            firstChunk.completeError(error);
+          }
+          if (committed && !_stopping) {
+            _running = false;
+            _resume.onCaptureError(DateTime.now().toUtc());
+            _snapshot.add(
+              _snapshot.value.copyWith(
+                isRecording: false,
+                isStarting: false,
+                error: error.toString(),
+              ),
+            );
+          }
+          if (!candidateDone.isCompleted) candidateDone.complete();
+        },
+        onDone: () {
+          candidateClosed = true;
+          if (!firstChunk.isCompleted) {
+            firstChunk.completeError(
+              StateError('Replacement recorder closed before producing audio.'),
+            );
+          }
+          if (!candidateDone.isCompleted) candidateDone.complete();
+        },
+        cancelOnError: false,
+      );
+
+      await firstChunk.future.timeout(const Duration(seconds: 5));
+      final warmupMillis = (next.overlapSeconds * 1000).clamp(250, 1500);
+      await Future<void>.delayed(Duration(milliseconds: warmupMillis));
+      if (candidateError != null || candidateClosed || buffered.isEmpty) {
+        throw StateError(
+          'Replacement recorder did not remain live: ${candidateError ?? 'the stream closed'}.',
+        );
+      }
+
+      // The candidate is already recording. Finalize the old stream only after
+      // the overlap above has been captured by both recorders.
+      await stop();
+      oldStopped = true;
+      final oldStoppedAtUtc = DateTime.now().toUtc();
+      final oldTimelineEndedAtUtc = _sequence > oldSequenceBeforeStop
+          ? (_lastFinalizedSegmentEndedAtUtc ?? oldStoppedAtUtc)
+          : oldStoppedAtUtc;
+      if (candidateError != null || candidateClosed || buffered.isEmpty) {
+        throw StateError(
+          'Replacement recorder stopped during handoff: ${candidateError ?? 'the stream closed'}.',
+        );
+      }
+
+      _recorder = candidate;
+      _resetCaptureState(next);
+      final bufferedFrames = bufferedBytes ~/ (next.channels * 2);
+      final bufferedDuration = Duration(
+        microseconds:
+            bufferedFrames * 1000000 ~/ next.effectiveCaptureSampleRate,
+      );
+      // Sample-derived timestamps are the canonical artifact timeline. Native
+      // recorders may deliver their first callback late (especially while two
+      // Android AudioRecord clients coexist), so wall-clock stop time can make
+      // two genuinely overlapping PCM streams appear to have a gap. Anchor the
+      // replacement to the finalized old sample endpoint minus the PCM bytes
+      // actually buffered by both live recorders.
+      final timeline = SegmentHandoffTimeline.align(
+        oldStartedAtUtc: oldCaptureStartedAtUtc,
+        oldEndedAtUtc: oldTimelineEndedAtUtc,
+        bufferedPcmDuration: bufferedDuration,
+      );
+      _captureStartedAtUtc = timeline.replacementStartedAtUtc;
+      _handoffId = _uuid.v7();
+      _handoffFromCaptureSessionId = oldCaptureSessionId;
+      _handoffOverlapMillis = timeline.overlap.inMilliseconds.clamp(0, 8000);
+      _running = true;
+      _streamDone = candidateDone;
+      _recordStreamSubscription = candidateSubscription;
+
+      // Flip the listener into direct-processing mode before taking the
+      // buffered snapshot. Dart stream callbacks cannot interleave with this
+      // synchronous block, so every byte is now either in [initial] or queued
+      // by [enqueue] — never stranded in the handoff buffer.
+      committed = true;
+      final initial = List<Uint8List>.from(buffered);
+      buffered.clear();
+      bufferedBytes = 0;
+      for (final bytes in initial) {
+        enqueue(bytes);
+      }
+      final initialProcessing = processingTail;
+      await initialProcessing;
+
+      if (_analysisActive) {
+        await _startAnalyzer(next);
+      }
+      _snapshot.add(
+        RecorderSnapshot(
+          isRecording: true,
+          isStarting: false,
+          activeSegmentPath: _writerPath,
+          activeSegmentStartedAtUtc:
+              _writerStartedAtUtc ?? _captureStartedAtUtc,
+        ),
+      );
+      await _startAmplitudeMonitoring();
+      await _startResumeGuard();
+      await oldRecorder.dispose();
+
+      final result = RecordingHandoffResult(
+        handoffId: _handoffId!,
+        fromCaptureSessionId: oldCaptureSessionId,
+        toCaptureSessionId: _captureSessionId!,
+        overlap: Duration(milliseconds: _handoffOverlapMillis),
+      );
+      _handoffInProgress = false;
+      return result;
+    } catch (error) {
+      await candidateSubscription?.cancel();
+      try {
+        if (await candidate.isRecording() || await candidate.isPaused()) {
+          await candidate.stop();
+        }
+      } catch (_) {
+        // Continue into rollback; the original error is more useful.
+      }
+      await candidate.dispose();
+      if (oldStopped) {
+        _recorder = oldRecorder;
+        _handoffInProgress = false;
+        try {
+          await start(previous);
+        } catch (rollbackError) {
+          throw StateError(
+            'Recording handoff failed ($error), and restoring the prior recorder also failed ($rollbackError).',
+          );
+        }
+      }
+      _handoffInProgress = false;
       rethrow;
     }
   }
@@ -387,6 +604,41 @@ class SegmentRecorder {
     await session.setActive(true);
   }
 
+  Future<void> _startAnalyzer(AppConfig config) {
+    return _analyzer.start(
+      sampleRate: config.analyzerSampleRate,
+      fftSize: config.analyzerFftSize,
+      flags: AcousticDetectorFlags(
+        snore: config.snoreDetectionEnabled,
+        sleep: config.sleepAnalysisEnabled,
+        sleepCycleAlarms: config.sleepCycleAlarmsEnabled,
+        sleepCycleMinutesByIndex: config.sleepCycleMinutesByIndex,
+        sleepMotionSignal: config.sleepMotionSensorConsent,
+        sleepAmbientLightSignal: config.sleepAmbientLightConsent,
+        sleepPhoneContextSignal: config.sleepPhoneContextConsent,
+        music: config.musicDetectionEnabled,
+        speech: config.speechDetectionEnabled,
+      ),
+      captureSessionId: _captureSessionId ?? '',
+    );
+  }
+
+  Future<void> _startAmplitudeMonitoring() async {
+    await _amplitudeSubscription?.cancel();
+    _amplitudeSubscription = _recorder
+        .onAmplitudeChanged(const Duration(milliseconds: 500))
+        .listen((amplitude) {
+          final current = _snapshot.value;
+          _snapshot.add(
+            current.copyWith(
+              averageDb: amplitude.current,
+              peakDb: amplitude.max,
+              error: null,
+            ),
+          );
+        });
+  }
+
   /// Arms the auto-resume safety net for the freshly opened stream: a periodic
   /// liveness watchdog plus an OS interruption listener. Fully skipped (no
   /// timer, no subscription) when the feature is gated off, so capture behaves
@@ -427,13 +679,17 @@ class SegmentRecorder {
   void _resetCaptureState(AppConfig config) {
     _config = config;
     _captureStartedAtUtc = DateTime.now().toUtc();
-    _captureSessionId = _uuid.v4();
+    _captureSessionId = _uuid.v7();
     _captureRate = config.effectiveCaptureSampleRate;
     _samplesPerSegment = config.samplesPerSegmentAt(_captureRate);
     _overlapSamples = config.overlapSamplesAt(_captureRate);
     _writer = null;
     _writerStartedAtUtc = null;
     _writerPath = null;
+    _writerSegmentIdentity = null;
+    _handoffId = null;
+    _handoffFromCaptureSessionId = null;
+    _handoffOverlapMillis = 0;
     _overlapBytes = Uint8List(0);
     _remainderBytes = Uint8List(0);
     _currentOverlapSamples = 0;
@@ -468,8 +724,26 @@ class SegmentRecorder {
 
   int _streamBufferSize(AppConfig config) {
     final frameSize = config.channels * 2;
-    final frames = (_captureRate / 10).round().clamp(512, 4096);
+    final frames = (config.effectiveCaptureSampleRate / 10).round().clamp(
+      512,
+      4096,
+    );
     return frames * frameSize;
+  }
+
+  RecordConfig _recordConfig(AppConfig config) {
+    return RecordConfig(
+      encoder: AudioEncoder.pcm16bits,
+      sampleRate: config.effectiveCaptureSampleRate,
+      numChannels: config.channels,
+      // Music capture keeps dynamics: platform AGC/denoise default off.
+      autoGain: config.autoGain,
+      echoCancel: false,
+      noiseSuppress: config.noiseSuppress,
+      audioInterruption: AudioInterruptionMode.pauseResume,
+      streamBufferSize: _streamBufferSize(config),
+      device: _preferredInputDevice,
+    );
   }
 
   Future<void> _handlePcmBytes(Uint8List bytes) async {
@@ -576,9 +850,18 @@ class SegmentRecorder {
     // Decide the stored quality for this segment from the trailing loudness.
     _chooseStoreRate(config);
     final startedAtUtc = _timeForSample(_currentStartSample);
+    final identity = SegmentBlockIdentity.create(
+      startedAtUtc: startedAtUtc,
+      deviceId: config.deviceId,
+      captureSessionId: _captureSessionId ?? '',
+      useCase: config.useCase,
+      sequence: _sequence,
+      uuidV7: _uuid.v7(),
+    );
     final path = await _segmentIndex.createSegmentPath(
       startedAtUtc,
       extension: '.wav',
+      segmentId: identity.id,
     );
     final writer = await WavSegmentWriter.open(
       path: path,
@@ -596,6 +879,7 @@ class SegmentRecorder {
     _writer = writer;
     _writerStartedAtUtc = startedAtUtc;
     _writerPath = path;
+    _writerSegmentIdentity = identity;
     _snapshot.add(
       _snapshot.value.copyWith(
         isRecording: true,
@@ -621,7 +905,8 @@ class SegmentRecorder {
     // A keyword/safe-word boost forces full quality even through quiet audio.
     // Otherwise: until we have a trailing-loudness reading, keep full quality
     // (treat the first segment as loud) rather than downsampling startup audio.
-    final loud = _qualityBoost.isActive(DateTime.now()) ||
+    final loud =
+        _qualityBoost.isActive(DateTime.now()) ||
         (_recentDb ?? config.adaptiveLoudnessDb) >= config.adaptiveLoudnessDb;
     if (loud) {
       _storeRate = _captureRate;
@@ -650,15 +935,18 @@ class SegmentRecorder {
     final writer = _writer;
     final path = _writerPath;
     final startedAtUtc = _writerStartedAtUtc;
+    final identity = _writerSegmentIdentity;
     if (config == null ||
         writer == null ||
         path == null ||
-        startedAtUtc == null) {
+        startedAtUtc == null ||
+        identity == null) {
       return;
     }
     _writer = null;
     _writerPath = null;
     _writerStartedAtUtc = null;
+    _writerSegmentIdentity = null;
     if (_currentUniqueSamples <= 0) {
       await writer.cancel();
       return;
@@ -671,10 +959,15 @@ class SegmentRecorder {
     final storedTotal = writer.sampleCount;
     final storedUnique = math.max(0, storedTotal - _storedOverlapSamples);
     final segment = RecordingSegment(
-      id: SegmentIndex.safeSegmentId(startedAtUtc),
+      id: identity.id,
       startedAtUtc: startedAtUtc,
       endedAtUtc: endedAtUtc,
       captureSessionId: _captureSessionId ?? '',
+      blockShortId: identity.shortId,
+      blockUuid: identity.uuidV7,
+      handoffId: _handoffId,
+      handoffFromCaptureSessionId: _handoffFromCaptureSessionId,
+      handoffOverlapMillis: _handoffOverlapMillis,
       sequence: _sequence,
       sampleRate: _storeRate,
       channels: config.channels,
@@ -692,6 +985,7 @@ class SegmentRecorder {
     _currentUniqueSamples = 0;
     _currentOverlapSamples = 0;
     if (segment.byteSize > 0) {
+      _lastFinalizedSegmentEndedAtUtc = endedAtUtc;
       _closedSegments.add(segment);
     }
   }

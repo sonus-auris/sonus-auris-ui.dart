@@ -62,16 +62,15 @@ void main() {
 
       await _pumpUntil(
         tester,
-        find.text('Welcome to Sonus Auris'),
+        find.byKey(const ValueKey('signed-out-auth-page')),
         timeout: const Duration(seconds: 90),
       );
-      // The app replaces its branded loading route with onboarding once the
-      // controller is ready. Android can expose the incoming route before that
+      // The app replaces its branded loading route with the account gate once
+      // the controller is ready. Android can expose the incoming route before that
       // replacement animation has fully retired the old route, so wait for the
       // navigator to settle before interacting with stateful form controls.
       await tester.pumpAndSettle();
-      stage = 'welcome-visible';
-      await tester.tap(find.text('Continue'));
+      stage = 'account-gate-visible';
 
       final requestButton = find.byKey(
         const ValueKey('supabase-request-button'),
@@ -134,21 +133,21 @@ void main() {
       final mfaVerify = find.byKey(
         const ValueKey('mandatory-mfa-enrollment-verify-button'),
       );
-      final consentStep = find.text('What you consent to');
+      final welcomeStep = find.text('Welcome to Sonus Auris');
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
       stage = 'mfa-verify-ready';
       await _submitStepIfNeeded(
         tester,
         action: mfaVerify,
-        nextStep: consentStep,
+        nextStep: welcomeStep,
       );
       stage = 'mfa-verify-submitted';
 
       try {
         await _pumpUntil(
           tester,
-          consentStep,
+          welcomeStep,
           timeout: const Duration(seconds: 60),
         );
       } catch (error) {
@@ -156,9 +155,8 @@ void main() {
         rethrow;
       }
       stage = 'signed-in';
-      // Successful mandatory AAL2 calls `onAuthorized`, which advances the
-      // onboarding wizard immediately past the account step.
-      expect(find.text('What you consent to'), findsOneWidget);
+      expect(find.byKey(const ValueKey('signed-out-auth-page')), findsNothing);
+      expect(find.byType(SettingsPage), findsNothing);
     },
     skip:
         _email.isEmpty ||
