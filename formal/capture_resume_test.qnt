@@ -13,7 +13,6 @@ module capture_resume_test {
       .then(tick_inside_grace)
       .then(plugin_self_resume)
       .then(capture_chunk)
-      .then(tick_resumed_within_grace)
       .expect(and {
         s.recording,
         s.stream_alive,

@@ -122,8 +122,10 @@ void main() {
         expect(first.hasListener, isFalse);
 
         final join = transport.last.decodedFrames.single;
-        expect((join['payload'] as Map<String, dynamic>)['access_token'],
-            'jwt-2');
+        expect(
+          (join['payload'] as Map<String, dynamic>)['access_token'],
+          'jwt-2',
+        );
         client.close();
       });
     });
@@ -162,33 +164,44 @@ void main() {
       });
     });
 
-    test('a rejected reply and malformed frames never mark the client joined',
-        () {
-      fakeAsync((async) {
-        final transport = FakeWebSocketTransport();
-        final client = SupabaseTelemetryRealtimeClient(
-          channelFactory: transport.connect,
-        );
+    test(
+      'a rejected reply and malformed frames never mark the client joined',
+      () {
+        fakeAsync((async) {
+          final transport = FakeWebSocketTransport();
+          final client = SupabaseTelemetryRealtimeClient(
+            channelFactory: transport.connect,
+          );
 
-        client.connect(config: _config, accessToken: 'jwt', userId: _userId);
-        final channel = transport.last;
-        channel.emitJson(const {
-          'topic': _topic,
-          'event': 'phx_reply',
-          'payload': {'status': 'error', 'response': {'reason': 'unauthorized'}},
+          client.connect(config: _config, accessToken: 'jwt', userId: _userId);
+          final channel = transport.last;
+          channel.emitJson(const {
+            'topic': _topic,
+            'event': 'phx_reply',
+            'payload': {
+              'status': 'error',
+              'response': {'reason': 'unauthorized'},
+            },
+          });
+          channel.emitRaw('}{ not json');
+          channel.emitRaw(const <int>[1, 2, 3]);
+          channel.emitJson(const {
+            'event': 'phx_reply',
+            'payload': 'not-a-map',
+          });
+          async.flushMicrotasks();
+
+          expect(client.isConnected, isFalse);
+          expect(
+            channel.hasListener,
+            isTrue,
+            reason: 'a bad frame must not drop the socket',
+          );
+          expect(channel.decodedFrames, hasLength(1), reason: 'join only');
+          client.close();
         });
-        channel.emitRaw('}{ not json');
-        channel.emitRaw(const <int>[1, 2, 3]);
-        channel.emitJson(const {'event': 'phx_reply', 'payload': 'not-a-map'});
-        async.flushMicrotasks();
-
-        expect(client.isConnected, isFalse);
-        expect(channel.hasListener, isTrue,
-            reason: 'a bad frame must not drop the socket');
-        expect(channel.decodedFrames, hasLength(1), reason: 'join only');
-        client.close();
-      });
-    });
+      },
+    );
   });
 
   group('queued events', () {
@@ -204,9 +217,16 @@ void main() {
         client.publish(const {'message': 'second'});
         async.flushMicrotasks();
 
-        expect(transport.openCount, 1, reason: 'publish reuses the open socket');
-        expect(transport.last.decodedFrames, hasLength(1),
-            reason: 'queued while unjoined');
+        expect(
+          transport.openCount,
+          1,
+          reason: 'publish reuses the open socket',
+        );
+        expect(
+          transport.last.decodedFrames,
+          hasLength(1),
+          reason: 'queued while unjoined',
+        );
 
         transport.last.emitJson(_joinAccepted);
         async.flushMicrotasks();
@@ -246,8 +266,11 @@ void main() {
 
         final frames = transport.last.decodedFrames;
         expect(frames, hasLength(201), reason: 'join + 200 bounded replays');
-        expect(_broadcastEntry(frames[1])['index'], 50,
-            reason: 'the oldest 50 are dropped');
+        expect(
+          _broadcastEntry(frames[1])['index'],
+          50,
+          reason: 'the oldest 50 are dropped',
+        );
         expect(_broadcastEntry(frames.last)['index'], 249);
         client.close();
       });
@@ -268,8 +291,11 @@ void main() {
         transport.last.emitJson(_joinAccepted);
         async.flushMicrotasks();
 
-        expect(transport.last.decodedFrames, hasLength(1),
-            reason: 'join only; the buffer was cleared');
+        expect(
+          transport.last.decodedFrames,
+          hasLength(1),
+          reason: 'join only; the buffer was cleared',
+        );
         client.close();
       });
     });
@@ -310,8 +336,11 @@ void main() {
         expect(async.periodicTimerCount, 1);
 
         async.elapse(const Duration(seconds: 24));
-        expect(transport.last.decodedFrames, hasLength(1),
-            reason: 'no heartbeat before the interval');
+        expect(
+          transport.last.decodedFrames,
+          hasLength(1),
+          reason: 'no heartbeat before the interval',
+        );
 
         async.elapse(const Duration(seconds: 1));
         final beat = transport.last.decodedFrames.last;
@@ -321,8 +350,9 @@ void main() {
 
         async.elapse(const Duration(seconds: 25));
         expect(
-          transport.last.decodedFrames
-              .where((frame) => frame['event'] == 'heartbeat'),
+          transport.last.decodedFrames.where(
+            (frame) => frame['event'] == 'heartbeat',
+          ),
           hasLength(2),
         );
         client.close();
@@ -370,16 +400,25 @@ void main() {
           expect(transport.openCount, i + 1, reason: 'socket ${i + 1} is open');
           transport.last.emitError();
           async.flushMicrotasks();
-          expect(transport.openCount, i + 1,
-              reason: 'a drop never reconnects synchronously');
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'a drop never reconnects synchronously',
+          );
 
           final seconds = expectedSeconds[i];
           async.elapse(Duration(milliseconds: seconds * 1000 - 1));
-          expect(transport.openCount, i + 1,
-              reason: 'attempt ${i + 1} must wait the full ${seconds}s');
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'attempt ${i + 1} must wait the full ${seconds}s',
+          );
           async.elapse(const Duration(milliseconds: 1));
-          expect(transport.openCount, i + 2,
-              reason: 'attempt ${i + 1} reconnects at ${seconds}s');
+          expect(
+            transport.openCount,
+            i + 2,
+            reason: 'attempt ${i + 1} reconnects at ${seconds}s',
+          );
         }
 
         client.close();
@@ -476,12 +515,16 @@ void main() {
           transport.last.emitError();
           async.flushMicrotasks();
           async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 6,
-              reason: 'a fresh session restarts at the one second floor');
+          expect(
+            transport.openCount,
+            6,
+            reason: 'a fresh session restarts at the one second floor',
+          );
           client.close();
         });
       },
-      skip: 'known defect (DEFECT-1): close() clears _closed and _pending but '
+      skip:
+          'known defect (DEFECT-1): close() clears _closed and _pending but '
           'never _reconnectAttempt, so the next session inherits the old '
           'exponent. Fix: reset _reconnectAttempt = 0 in close().',
     );
@@ -541,12 +584,16 @@ void main() {
           async.flushMicrotasks();
 
           async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 2,
-              reason: 'a single failure costs a single backoff step');
+          expect(
+            transport.openCount,
+            2,
+            reason: 'a single failure costs a single backoff step',
+          );
           client.close();
         });
       },
-      skip: 'known defect (DEFECT-2): both onError paths call '
+      skip:
+          'known defect (DEFECT-2): both onError paths call '
           '_handleDisconnect(), which is not idempotent — it advances '
           '_reconnectAttempt and re-arms the timer each time. Fix: guard '
           '_handleDisconnect() on the channel epoch that reported the failure.',
@@ -596,19 +643,30 @@ void main() {
             client.publish({'index': i});
           }
           async.flushMicrotasks();
-          expect(transport.openCount, 1,
-              reason: 'publish() must respect the armed backoff timer');
+          expect(
+            transport.openCount,
+            1,
+            reason: 'publish() must respect the armed backoff timer',
+          );
 
           async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 2, reason: 'the scheduled retry still runs');
+          expect(
+            transport.openCount,
+            2,
+            reason: 'the scheduled retry still runs',
+          );
           transport.last.emitJson(_joinAccepted);
           async.flushMicrotasks();
-          expect(transport.last.decodedFrames, hasLength(11),
-              reason: 'join + the 10 buffered rows');
+          expect(
+            transport.last.decodedFrames,
+            hasLength(11),
+            reason: 'join + the 10 buffered rows',
+          );
           client.close();
         });
       },
-      skip: 'known defect (DEFECT-5): publish() calls _open() whenever _channel '
+      skip:
+          'known defect (DEFECT-5): publish() calls _open() whenever _channel '
           'is null, and _open() cancels _reconnectTimer — so every publish '
           'during an outage reconnects immediately. Fix: let publish() only '
           'enqueue while a reconnect is already scheduled.',
@@ -635,8 +693,11 @@ void main() {
         // and 2 after the one second wait below.
         expect(transport.openCount, 2, reason: 'defect: backoff was bypassed');
         async.elapse(const Duration(seconds: 5));
-        expect(transport.openCount, 2,
-            reason: 'defect: the armed retry timer was cancelled by _open()');
+        expect(
+          transport.openCount,
+          2,
+          reason: 'defect: the armed retry timer was cancelled by _open()',
+        );
         client.close();
       });
     });
@@ -678,8 +739,11 @@ void main() {
           orphan.failReady();
           async.flushMicrotasks();
 
-          expect(client.isConnected, isTrue,
-              reason: 'a dead epoch must not disconnect the live socket');
+          expect(
+            client.isConnected,
+            isTrue,
+            reason: 'a dead epoch must not disconnect the live socket',
+          );
           expect(live.sinkClosed, isFalse);
           expect(live.hasListener, isTrue);
           async.elapse(const Duration(minutes: 2));
@@ -687,7 +751,8 @@ void main() {
           client.close();
         });
       },
-      skip: 'known defect (DEFECT-4 / F4): _open() attaches '
+      skip:
+          'known defect (DEFECT-4 / F4): _open() attaches '
           'channel.ready.then(onError: _handleDisconnect) with no epoch check, '
           'and _closeChannel() cannot detach it. Fix: capture the channel in '
           'the callback and ignore the result unless identical(_channel, '
@@ -745,10 +810,16 @@ void main() {
         async.flushMicrotasks();
 
         expect(channel.sinkClosed, isTrue);
-        expect(channel.sink.lastCloseCode, isNull,
-            reason: 'the client closes without a WebSocket status code');
-        expect(channel.hasListener, isFalse,
-            reason: 'the stream subscription is cancelled');
+        expect(
+          channel.sink.lastCloseCode,
+          isNull,
+          reason: 'the client closes without a WebSocket status code',
+        );
+        expect(
+          channel.hasListener,
+          isFalse,
+          reason: 'the stream subscription is cancelled',
+        );
         expect(async.periodicTimerCount, 0);
         expect(async.nonPeriodicTimerCount, 0);
         expect(client.isConnected, isFalse);

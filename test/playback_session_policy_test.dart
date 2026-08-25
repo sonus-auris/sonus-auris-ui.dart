@@ -38,9 +38,12 @@ RecordingSegment _segment(String id, int startSecond, int durationSeconds) {
   );
 }
 
-PlaybackTimeline _threeMinutes() => PlaybackTimeline.forSegments(<
-  RecordingSegment
->[_segment('a', 0, 60), _segment('b', 60, 60), _segment('c', 120, 60)]);
+PlaybackTimeline _threeMinutes() =>
+    PlaybackTimeline.forSegments(<RecordingSegment>[
+      _segment('a', 0, 60),
+      _segment('b', 60, 60),
+      _segment('c', 120, 60),
+    ]);
 
 /// Load a playlist and return the state with it installed and playing.
 PlaybackSessionState _loaded([PlaybackTimeline? timeline]) {
@@ -188,11 +191,17 @@ void main() {
     test('clamps past either end rather than overrunning', () {
       final state = _loaded();
       expect(
-        PlaybackSessionPolicy.seek(state, const Duration(hours: 9)).state.position,
+        PlaybackSessionPolicy.seek(
+          state,
+          const Duration(hours: 9),
+        ).state.position,
         state.timeline.total,
       );
       expect(
-        PlaybackSessionPolicy.seek(state, const Duration(days: -1)).state.position,
+        PlaybackSessionPolicy.seek(
+          state,
+          const Duration(days: -1),
+        ).state.position,
         Duration.zero,
       );
     });
@@ -203,7 +212,11 @@ void main() {
         state,
         const PlaybackRequest.window(),
       ).state;
-      state = PlaybackSessionPolicy.loadFailed(state, state.generation, 'x').state;
+      state = PlaybackSessionPolicy.loadFailed(
+        state,
+        state.generation,
+        'x',
+      ).state;
       expect(PlaybackSessionPolicy.seek(state, Duration.zero).effects, isEmpty);
     });
 

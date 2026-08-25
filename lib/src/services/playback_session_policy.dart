@@ -112,12 +112,7 @@ class LoadPlaylistEffect extends PlaybackEffect {
 }
 
 class SeekEffect extends PlaybackEffect {
-  const SeekEffect(
-    super.generation,
-    this.token,
-    this.cursor,
-    this.position,
-  );
+  const SeekEffect(super.generation, this.token, this.cursor, this.position);
 
   /// Identifies this seek among the several a single scrubber drag issues
   /// under one generation. Without it the first acknowledgement to arrive
@@ -232,7 +227,10 @@ class PlaybackSessionState {
 
 /// A transition: the state that results, and what to do about it.
 class PlaybackTransition {
-  const PlaybackTransition(this.state, [this.effects = const <PlaybackEffect>[]]);
+  const PlaybackTransition(
+    this.state, [
+    this.effects = const <PlaybackEffect>[],
+  ]);
 
   final PlaybackSessionState state;
 

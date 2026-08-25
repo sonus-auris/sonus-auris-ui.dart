@@ -88,12 +88,22 @@ jobs:
       # run_number * 100 + run_attempt. github.run_number alone is NOT
       # re-run safe, and App Store Connect rejects a duplicate CFBundleVersion
       # within a marketing version. See docs/mobile-ci.md.
-      SONUS_BUILD_NUMBER: ${{ inputs.build_number != '' && inputs.build_number || github.run_number * 100 + github.run_attempt }}
+      SONUS_REQUESTED_BUILD_NUMBER: ${{ inputs.build_number }}
       RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+
+      - name: Derive the monotonic build number
+        run: |
+          set -euo pipefail
+          if [[ -n "$SONUS_REQUESTED_BUILD_NUMBER" ]]; then
+            build_number=$SONUS_REQUESTED_BUILD_NUMBER
+          else
+            build_number=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          fi
+          printf 'SONUS_BUILD_NUMBER=%s\n' "$build_number" >> "$GITHUB_ENV"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:

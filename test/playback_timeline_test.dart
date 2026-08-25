@@ -38,9 +38,12 @@ RecordingSegment _segment(
   );
 }
 
-PlaybackTimeline _threeMinutes() => PlaybackTimeline.forSegments(<
-  RecordingSegment
->[_segment('a', 0, 60), _segment('b', 60, 60), _segment('c', 120, 60)]);
+PlaybackTimeline _threeMinutes() =>
+    PlaybackTimeline.forSegments(<RecordingSegment>[
+      _segment('a', 0, 60),
+      _segment('b', 60, 60),
+      _segment('c', 120, 60),
+    ]);
 
 void main() {
   group('PlaybackTimeline', () {
@@ -154,10 +157,11 @@ void main() {
 
   group('PlaybackTimeline.forRange', () {
     test('clips the first and last segments to the requested bounds', () {
-      final timeline = PlaybackTimeline.forRange(<RecordingSegment>[
-        _segment('a', 0, 60),
-        _segment('b', 60, 60),
-      ], _at(30), _at(90));
+      final timeline = PlaybackTimeline.forRange(
+        <RecordingSegment>[_segment('a', 0, 60), _segment('b', 60, 60)],
+        _at(30),
+        _at(90),
+      );
       expect(timeline.total, const Duration(minutes: 1));
       expect(timeline.entries.first.sourceOffset, const Duration(seconds: 30));
       expect(timeline.entries.first.startedAtUtc, _at(30));
@@ -169,11 +173,15 @@ void main() {
       // non-overlapping segment produced an entry whose sourceOffset pointed
       // past the end of its own file. The timeline then had entries the player
       // did not, and every position past the first divergence was wrong.
-      final timeline = PlaybackTimeline.forRange(<RecordingSegment>[
-        _segment('early', 0, 60),
-        _segment('wanted', 600, 60),
-        _segment('late', 3600, 60),
-      ], _at(600), _at(660));
+      final timeline = PlaybackTimeline.forRange(
+        <RecordingSegment>[
+          _segment('early', 0, 60),
+          _segment('wanted', 600, 60),
+          _segment('late', 3600, 60),
+        ],
+        _at(600),
+        _at(660),
+      );
       expect(timeline.length, 1);
       expect(timeline.entries.single.segmentId, 'wanted');
     });
@@ -192,9 +200,11 @@ void main() {
     });
 
     test('a range that matches nothing yields an empty timeline', () {
-      final timeline = PlaybackTimeline.forRange(<RecordingSegment>[
-        _segment('a', 0, 60),
-      ], _at(5000), _at(5060));
+      final timeline = PlaybackTimeline.forRange(
+        <RecordingSegment>[_segment('a', 0, 60)],
+        _at(5000),
+        _at(5060),
+      );
       expect(timeline.isEmpty, isTrue);
     });
   });
