@@ -7,7 +7,7 @@ license = "Proprietary"
 
 [package.repository]
 vcs = "git"
-url = "https://github.com/sonus-auris/sonus-auris-flutter.dart"
+url = "https://github.com/sonus-auris/sonus-auris-flutter"
 
 [install]
 dir = "zed_modules"
