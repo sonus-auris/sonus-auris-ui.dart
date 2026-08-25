@@ -112,6 +112,14 @@ require_timeout() {
   have timeout || { absent "GNU timeout is not installed"; return $?; }
 }
 
+require_java() {
+  have java || { absent "java is not installed; the manifests pin java = \"21\""; return $?; }
+  java -version >/dev/null 2>&1 || {
+    absent "a java launcher exists, but no runnable Java runtime is installed"
+    return $?
+  }
+}
+
 guard() {
   timeout --signal=TERM --kill-after="${kill_grace}s" "${step_timeout}s" "$@"
 }
@@ -333,7 +341,7 @@ step_apalache() {
   require_python || return $?
   require_timeout || return $?
   have npx || { absent "npx (Node.js) is not installed"; return $?; }
-  have java || { absent "java is not installed; Apalache needs it, and the manifests pin java = \"21\""; return $?; }
+  require_java || return $?
   [[ -s "$plan_file" ]] || { absent "the manifest step did not produce a plan"; return $?; }
 
   local out="$artifacts_dir/apalache"
@@ -386,10 +394,8 @@ step_apalache() {
 step_tlc() {
   local runner="$repo_root/formal/scripts/check-tlc.sh"
   [[ -x "$runner" ]] || { absent "formal/scripts/check-tlc.sh is missing or not executable"; return $?; }
-  set +e
-  "$runner" all
-  local status=$?
-  set -e
+  local status=0
+  "$runner" all || status=$?
   if [[ "$status" -eq "$EXIT_TOOL_ABSENT" ]]; then
     skip_reason="check-tlc.sh reported a missing tool; see its output above (usually tla2tools.jar, see formal/TLC.md)"
     return "$EXIT_TOOL_ABSENT"
