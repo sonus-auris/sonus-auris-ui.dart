@@ -43,6 +43,24 @@ prove that Android, CoreAudio, storage, or a network provider cannot fail. Those
 failures are environmental inputs and must map to `failed`, a retryable recovery
 path, or a completed stop without bypassing the transition function.
 
+## Rust presence reconnect lifecycle
+
+`rust_presence_lifecycle.qnt` models the secondary Flutter presence WebSocket
+used when Supabase Realtime is unavailable. Production ownership lives in
+`lib/src/services/rust_presence_lifecycle.dart`; the client in
+`lib/src/services/rust_device_presence_client.dart` only interprets effects.
+
+Every ready, message, error, done, heartbeat, and retry callback is tagged with
+the generation that installed it. A callback whose generation does not match the
+active connection stutters: it cannot authenticate, mark connected, heartbeat,
+close the newer socket, or schedule retry. `close`/`dispose` is terminal until
+an explicit `configure`. Retry delay is monotone and capped at 60 seconds.
+
+`test/rust_presence_lifecycle_test.dart` exhaustively explores the reachable
+Dart state graph and checks totality, determinism, stale-event stuttering, and
+terminal-close safety. `test/rust_device_presence_client_test.dart` covers the
+queued-callback race with fake sockets and fake time.
+
 Local capture-model commands:
 
 ```bash
