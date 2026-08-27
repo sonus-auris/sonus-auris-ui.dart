@@ -65,6 +65,7 @@ import '../services/s3_storage_client.dart';
 import '../services/device_storage_info.dart';
 import '../services/segment_index.dart';
 import '../services/segment_recorder.dart';
+import '../services/segment_upload_state_machine.dart';
 import '../services/settings_store.dart';
 import '../services/sleep_sensor_service.dart';
 import '../services/sleep_signal_model.dart';
@@ -547,6 +548,16 @@ class AppController implements MfaGateController {
   final BehaviorSubject<CloudSecrets> _secrets = BehaviorSubject();
   final BehaviorSubject<List<RecordingSegment>> _segments =
       BehaviorSubject.seeded(const []);
+
+  /// Serialises every durable read-modify-write of the segment index.
+  ///
+  /// The index is a single JSON file rewritten in full by
+  /// [SegmentIndex.saveSegments]. Two flows that read it, suspend, and then
+  /// write it back lose whichever update landed in between - the upload drain,
+  /// segment closure, and retention all do exactly that. Every mutation now
+  /// runs inside [_withSegmentIndex], which re-reads the index *after* the
+  /// await instead of splicing into a pre-await snapshot.
+  Future<void> _segmentIndexMutex = Future<void>.value();
   final BehaviorSubject<bool> _isInitializing = BehaviorSubject.seeded(true);
 
   /// True while [startRecording] is in flight (permission prompts loading, mic
@@ -4362,7 +4373,10 @@ class AppController implements MfaGateController {
 
   Future<void> _onSegmentClosed(RecordingSegment segment) async {
     final tagged = await _attachGeoTag(segment);
-    await _segmentIndex.upsertSegment(tagged);
+    // Serialised append. `SegmentIndex.upsertSegment` reads the index, awaits,
+    // and writes it back in full, so an upload commit landing in between used
+    // to drop this segment from the index entirely.
+    await _commitSegmentMutation(tagged.id, (current) => tagged);
     // Write the parallel FFT analysis track next to the audio (best-effort, off
     // the realtime capture path). Independent of the loudness-gated detector.
     if (_config.hasValue && _config.value.spectralSidecarEnabled) {
@@ -4567,15 +4581,29 @@ class AppController implements MfaGateController {
     _isUploading.add(true);
     try {
       for (final segment in pending) {
-        final localPath = segment.localPath;
+        if (segment.localPath == null) {
+          continue;
+        }
+        // Claim the segment through the upload state machine. `begin` runs
+        // inside the index critical section against the *current* durable row,
+        // so a segment retention removed or already claimed is skipped rather
+        // than resurrected, and the attempt carries a generation that only it
+        // may commit under.
+        RecordingSegment? claimed;
+        await _commitSegmentMutation(segment.id, (current) {
+          final begun = SegmentIndexCommit.beginAttempt(current);
+          claimed = begun;
+          return begun;
+        });
+        final uploading = claimed;
+        if (uploading == null) {
+          continue;
+        }
+        final localPath = uploading.localPath;
         if (localPath == null) {
           continue;
         }
-        var uploading = segment.copyWith(
-          uploadStatus: SegmentUploadStatus.uploading,
-          error: null,
-        );
-        await _replaceSegment(uploading);
+        final generation = uploading.activeUploadGeneration;
         late final UploadResult result;
         try {
           if (useBackend) {
@@ -4599,18 +4627,22 @@ class AppController implements MfaGateController {
         } catch (error) {
           result = UploadResult.failure('Upload failed: $error');
         }
-        final updated = result.isSuccess
-            ? uploading.copyWith(
-                uploadStatus: SegmentUploadStatus.uploaded,
-                remoteKey: result.remoteKey,
-                uploadedAtUtc: DateTime.now().toUtc(),
-                error: null,
-              )
-            : uploading.copyWith(
-                uploadStatus: SegmentUploadStatus.failed,
-                error: result.error,
-              );
-        await _replaceSegment(updated);
+        // Commit against the row as it is now, not against the pre-upload
+        // snapshot. `succeed`/`fail` return `current` unchanged when
+        // `generation` is no longer the active one - the attempt lost its
+        // authority to a retention deletion or a newer attempt - so a late
+        // result stutters instead of overwriting newer durable state.
+        final uploadedAtUtc = DateTime.now().toUtc();
+        await _commitSegmentMutation(
+          segment.id,
+          (current) => SegmentIndexCommit.commitResult(
+            current: current,
+            generation: generation,
+            remoteKey: result.remoteKey,
+            error: result.error,
+            uploadedAtUtc: uploadedAtUtc,
+          ),
+        );
       }
       _message.add(
         pending.isEmpty ? 'No pending uploads.' : 'Upload queue drained.',
@@ -4627,17 +4659,58 @@ class AppController implements MfaGateController {
     }
   }
 
-  Future<void> _replaceSegment(RecordingSegment segment) async {
-    final segments = [..._segments.value];
-    final index = segments.indexWhere((item) => item.id == segment.id);
-    if (index == -1) {
-      segments.add(segment);
-    } else {
-      segments[index] = segment;
-    }
-    segments.sort((a, b) => a.startedAtUtc.compareTo(b.startedAtUtc));
-    await _segmentIndex.saveSegments(segments);
-    _segments.add(segments);
+  /// Runs [action] with exclusive ownership of the segment index.
+  ///
+  /// Plain FIFO gate over the single index file. Callers must not nest.
+  Future<T> _withSegmentIndex<T>(Future<T> Function() action) {
+    final previous = _segmentIndexMutex;
+    final completer = Completer<T>();
+    _segmentIndexMutex = completer.future.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    previous.whenComplete(() {
+      unawaited(
+        action().then<void>(
+          completer.complete,
+          onError: (Object error, StackTrace stack) =>
+              completer.completeError(error, stack),
+        ),
+      );
+    });
+    return completer.future;
+  }
+
+  /// Serialised read-modify-write of one entry in the durable segment index.
+  ///
+  /// [mutate] receives the segment as it exists in the index *now* - the index
+  /// is re-read inside the critical section, so the commit can never splice
+  /// into a list snapshotted before an await and drop entries another flow
+  /// appended in the meantime. Returning null drops the commit, which is how a
+  /// result whose generation is no longer active stutters instead of
+  /// overwriting newer durable state.
+  Future<void> _commitSegmentMutation(
+    String segmentId,
+    RecordingSegment? Function(RecordingSegment? current) mutate,
+  ) {
+    return _withSegmentIndex(() async {
+      final segments = await _segmentIndex.loadSegments();
+      final next = SegmentIndexCommit.spliced(
+        current: segments,
+        segmentId: segmentId,
+        mutate: mutate,
+      );
+      if (next == null) {
+        _segments.add(segments);
+        return;
+      }
+      await _segmentIndex.saveSegments(next);
+      _segments.add(next);
+    });
+  }
+
+  Future<void> _replaceSegment(RecordingSegment segment) {
+    return _commitSegmentMutation(segment.id, (current) => segment);
   }
 
   Future<BackendUploadResult> _uploadViaBackend({
@@ -5492,9 +5565,33 @@ class AppController implements MfaGateController {
     }
     final config = _config.value;
     final now = DateTime.now().toUtc();
+    await _withSegmentIndex(() async {
+      await _enforceRetentionLocked(config, now);
+    });
+  }
+
+  /// Retention body. Runs inside [_withSegmentIndex] so its own load/modify/
+  /// save passes cannot interleave with an upload or closure commit.
+  Future<void> _enforceRetentionLocked(AppConfig config, DateTime now) async {
+    final deviceCutoffUtc = now.subtract(
+      Duration(hours: config.deviceRetentionHours),
+    );
+    // Revoke in-flight upload authority BEFORE local deletion becomes durable:
+    // a PUT that is already on the wire for one of these segments must not be
+    // allowed to write `uploaded` (and a localPath) back over the tombstone.
+    final loaded = await _segmentIndex.loadSegments();
+    final revoked = SegmentIndexCommit.invalidateAll(
+      segments: loaded,
+      isBeingDeleted: (segment) =>
+          segment.isLocal && !segment.endedAtUtc.isAfter(deviceCutoffUtc),
+    );
+    final invalidated = revoked ?? loaded;
+    if (revoked != null) {
+      await _segmentIndex.saveSegments(revoked);
+    }
     var segments = await _segmentIndex.enforceDeviceRetention(
-      segments: await _segmentIndex.loadSegments(),
-      cutoffUtc: now.subtract(Duration(hours: config.deviceRetentionHours)),
+      segments: invalidated,
+      cutoffUtc: deviceCutoffUtc,
     );
     // "Space permitting": within the retention window, still yield local disk
     // back to the OS before the device runs out, oldest uploaded/saved first.
@@ -5503,6 +5600,16 @@ class AppController implements MfaGateController {
       minFreeBytes: minFreeDiskBytes,
       freeBytes: deviceStorageInfo.freeBytes,
     );
+    // The free-space floor deletes plaintext on its own schedule; anything it
+    // unlinked must lose its upload authority too.
+    final swept = SegmentIndexCommit.invalidateAll(
+      segments: segments,
+      isBeingDeleted: (segment) => !segment.isLocal,
+    );
+    if (swept != null) {
+      segments = swept;
+      await _segmentIndex.saveSegments(segments);
+    }
     if (!_backendClient.canUseBackend(config, _secrets.value) &&
         config.cloudProvider == CloudProvider.s3 &&
         config.s3TargetReady &&
