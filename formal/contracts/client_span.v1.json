@@ -1,0 +1,189 @@
+{
+  "contract": "sonus-auris/client-span/v1",
+  "description": "Shared conformance vectors for one client-emitted telemetry span. Replayed through a real PostgreSQL by formal/check_client_span_contract.py and through the Dart model by test/client_telemetry_span_test.dart. Both sides must agree on every vector; that agreement is the only thing preventing a span the Dart considers valid from being rejected by the database in production, which would take its whole batch down with it.",
+  "outcomes": {
+    "accept": "stored unchanged",
+    "reject": "refused by a CHECK constraint, the trigger, or RLS",
+    "sanitize": "stored, but the guard rewrote it first"
+  },
+  "vectors": [
+    {
+      "name": "minimal-open-span",
+      "expect": "accept",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "00f067aa0ba902b7",
+        "name": "segment.upload",
+        "kind": "client",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "closed-span-with-parent",
+      "expect": "accept",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "a1b2c3d4e5f60718",
+        "parent_span_id": "00f067aa0ba902b7",
+        "name": "segment.upload.put",
+        "kind": "client",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "ended_at": "2026-08-23T12:00:01.500Z",
+        "duration_ms": 1500,
+        "status": "ok",
+        "attributes": {"segment_id": "seg-42", "bytes": 1048576}
+      }
+    },
+    {
+      "name": "error-span-carries-status-message",
+      "expect": "accept",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "b1b2c3d4e5f60718",
+        "name": "segment.upload.put",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "ended_at": "2026-08-23T12:00:03.000Z",
+        "duration_ms": 3000,
+        "status": "error",
+        "status_message": "connection reset",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "uppercase-trace-id",
+      "expect": "reject",
+      "reason": "the wire format is lower-case hex; ores.otel.log lower-cases before send and so must this client",
+      "span": {
+        "trace_id": "4BF92F3577B34DA6A3CE929D0E0E4736",
+        "span_id": "c1b2c3d4e5f60718",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "short-trace-id",
+      "expect": "reject",
+      "reason": "a 32-hex trace id is required; a truncated one silently breaks correlation",
+      "span": {
+        "trace_id": "4bf92f3577b34da6",
+        "span_id": "d1b2c3d4e5f60718",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "all-zero-trace-id",
+      "expect": "reject",
+      "reason": "OpenTelemetry uses the all-zero id to mean 'no trace'; storing it produces a bucket every unrelated span falls into",
+      "span": {
+        "trace_id": "00000000000000000000000000000000",
+        "span_id": "e1b2c3d4e5f60718",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "all-zero-span-id",
+      "expect": "reject",
+      "reason": "same, for the span id",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "0000000000000000",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "self-parent",
+      "expect": "reject",
+      "reason": "a cycle makes the trace summary recurse",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "f1b2c3d4e5f60718",
+        "parent_span_id": "f1b2c3d4e5f60718",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "end-before-start",
+      "expect": "reject",
+      "reason": "a negative duration poisons every latency aggregate downstream",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "0102030405060708",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:05.000Z",
+        "ended_at": "2026-08-23T12:00:00.000Z",
+        "duration_ms": 0,
+        "attributes": {}
+      }
+    },
+    {
+      "name": "empty-name",
+      "expect": "reject",
+      "reason": "an unnamed span cannot be grouped or alerted on",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "0202030405060708",
+        "name": "",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "unknown-kind",
+      "expect": "reject",
+      "reason": "kind is a closed OpenTelemetry vocabulary",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "0302030405060708",
+        "name": "segment.upload",
+        "kind": "wormhole",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {}
+      }
+    },
+    {
+      "name": "redacted-attribute-keys-are-stripped",
+      "expect": "sanitize",
+      "reason": "the database must not depend on the client having got redaction right",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "0402030405060708",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "attributes": {
+          "segment_id": "seg-7",
+          "authToken": "leaked",
+          "user_email": "alice@example.test",
+          "transcript_excerpt": "what the microphone heard",
+          "audio_sample": "....",
+          "retry_count": 2
+        }
+      },
+      "sanitized_attributes": {"segment_id": "seg-7", "retry_count": 2}
+    },
+    {
+      "name": "client-supplied-duration-is-recomputed",
+      "expect": "sanitize",
+      "reason": "a device with a skewed clock must not be able to write its own latency",
+      "span": {
+        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "span_id": "0502030405060708",
+        "name": "segment.upload",
+        "started_at": "2026-08-23T12:00:00.000Z",
+        "ended_at": "2026-08-23T12:00:02.000Z",
+        "duration_ms": 5,
+        "attributes": {}
+      },
+      "sanitized_duration_ms": 2000
+    }
+  ]
+}

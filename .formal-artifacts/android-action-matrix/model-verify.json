@@ -1,0 +1,131 @@
+{
+  "alphabet_size": 72,
+  "bound_note": "EXHAUSTIVE TO DEPTH 7: every action sequence of length <= 7 was taken, in every order the guards admit, and every invariant was evaluated in every state those orders reach. Nothing is claimed about longer sequences by this run.",
+  "claim": "bounded-action-ordering-abstraction",
+  "defect_invariants_refuted": {
+    "authorisation_loss_stops_capture": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "DEVICE_REVOKED_REMOTE"
+    ],
+    "capture_death_is_observed": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "FGS_TIMEOUT"
+    ],
+    "capture_needs_a_checked_permission": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START"
+    ],
+    "enumeration_always_recovers": [
+      "PROCESS_DEATH",
+      "JOURNAL_CORRUPT",
+      "APP_RELAUNCH"
+    ],
+    "resume_latch_has_an_owner": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "PERM_GRANT_MIC",
+      "CAPTURE_START",
+      "PERM_REVOKE_MIC_WHILE_RUNNING",
+      "CAPTURE_START"
+    ],
+    "retention_never_clobbers_an_upload": [
+      "ORPHAN_FILE_PLANTED",
+      "UPLOAD_DRAIN",
+      "UPLOAD_COMMIT",
+      "RETENTION_START",
+      "RETENTION_DELETE_LOCAL",
+      "RETENTION_COMMIT"
+    ],
+    "upload_aborts_when_the_gate_closes": [
+      "ORPHAN_FILE_PLANTED",
+      "UPLOAD_DRAIN",
+      "NET_OFFLINE"
+    ],
+    "watchdog_makes_progress": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "PERM_GRANT_MIC",
+      "CAPTURE_START",
+      "PERM_REVOKE_MIC_WHILE_RUNNING",
+      "AUTO_RESUME"
+    ]
+  },
+  "depth_bound": 7,
+  "exhaustive_to_depth": true,
+  "invariant_obligations_tested": 795809,
+  "max_depth_reached": 7,
+  "model": "sonus-android-action-matrix-v1",
+  "negation_tests": [
+    {
+      "invariant": "capture_start_requires_authorisation",
+      "mutation": "CAPTURE_START: the may_record() guard (app_controller.dart:3194-3205)",
+      "refuted_at_depth": 5
+    },
+    {
+      "invariant": "user_stop_clears_the_latch",
+      "mutation": "CAPTURE_STOP: resume_pending=False from _stopRecording (app_controller.dart:3283)",
+      "refuted_at_depth": 7
+    },
+    {
+      "invariant": "upload_starts_only_when_allowed",
+      "mutation": "UPLOAD_DRAIN: the transfer-gate guard (app_controller.dart:4498)",
+      "refuted_at_depth": 3
+    },
+    {
+      "invariant": "signed_out_never_records",
+      "mutation": "SIGN_OUT: _applySignedOutCaptureChoice (app_controller.dart:1548-1560)",
+      "refuted_at_depth": 5
+    },
+    {
+      "invariant": "disposed_holds_no_work",
+      "mutation": "PROCESS_DEATH: the drain/retention teardown from dispose (app_controller.dart:4259)",
+      "refuted_at_depth": 3
+    },
+    {
+      "invariant": "domain_bounds",
+      "mutation": "CAPTURE_STOP: the clamp on pending_uploads",
+      "refuted_at_depth": 7
+    }
+  ],
+  "ordered_pair_coverage": {
+    "fraction": 0.7973,
+    "possible": 5184,
+    "realisable": 4133
+  },
+  "reachable_states": 59700,
+  "safety_invariants_held": [
+    "capture_start_requires_authorisation",
+    "disposed_holds_no_work",
+    "domain_bounds",
+    "signed_out_never_records",
+    "upload_starts_only_when_allowed",
+    "user_stop_clears_the_latch"
+  ],
+  "schema_version": 1,
+  "status": "ok",
+  "transitions": 375051,
+  "truncated": false,
+  "witnesses_reached": {
+    "auto_resume_succeeded_reached": 6,
+    "drain_attempt_while_blocked_reached": 2,
+    "interrupted_recording_reached": 5,
+    "mfa_raised_mid_session_reached": 4,
+    "offline_with_pending_uploads_reached": 2,
+    "recording_reached": 4,
+    "relaunch_after_kill_reached": 4,
+    "revoked_device_reached": 2,
+    "start_attempt_while_unauthorised_reached": 4,
+    "stop_while_latched_reached": 6,
+    "upload_and_retention_overlap_reached": 3
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "failures": [],
+  "results": [
+    {
+      "counterexample": [
+        "AUTH_SUBMIT_OTP",
+        "MFA_VERIFY",
+        "TOKEN_EXPIRE",
+        "ONBOARDING_FINISH",
+        "CAPTURE_START"
+      ],
+      "depth_bound": 5,
+      "invariant": "capture_start_requires_authorisation",
+      "mutation": "CAPTURE_START: the may_record() guard (app_controller.dart:3194-3205)",
+      "refuted": true
+    },
+    {
+      "counterexample": [
+        "AUTH_SUBMIT_OTP",
+        "MFA_VERIFY",
+        "ONBOARDING_FINISH",
+        "CAPTURE_START",
+        "WATCHDOG_TICK",
+        "WATCHDOG_TICK",
+        "CAPTURE_STOP"
+      ],
+      "depth_bound": 7,
+      "invariant": "user_stop_clears_the_latch",
+      "mutation": "CAPTURE_STOP: resume_pending=False from _stopRecording (app_controller.dart:3283)",
+      "refuted": true
+    },
+    {
+      "counterexample": [
+        "NET_OFFLINE",
+        "ORPHAN_FILE_PLANTED",
+        "UPLOAD_DRAIN"
+      ],
+      "depth_bound": 6,
+      "invariant": "upload_starts_only_when_allowed",
+      "mutation": "UPLOAD_DRAIN: the transfer-gate guard (app_controller.dart:4498)",
+      "refuted": true
+    },
+    {
+      "counterexample": [
+        "AUTH_SUBMIT_OTP",
+        "MFA_VERIFY",
+        "ONBOARDING_FINISH",
+        "CAPTURE_START",
+        "SIGN_OUT"
+      ],
+      "depth_bound": 6,
+      "invariant": "signed_out_never_records",
+      "mutation": "SIGN_OUT: _applySignedOutCaptureChoice (app_controller.dart:1548-1560)",
+      "refuted": true
+    },
+    {
+      "counterexample": [
+        "ORPHAN_FILE_PLANTED",
+        "UPLOAD_DRAIN",
+        "PROCESS_DEATH"
+      ],
+      "depth_bound": 7,
+      "invariant": "disposed_holds_no_work",
+      "mutation": "PROCESS_DEATH: the drain/retention teardown from dispose (app_controller.dart:4259)",
+      "refuted": true
+    },
+    {
+      "counterexample": [
+        "AUTH_SUBMIT_OTP",
+        "MFA_VERIFY",
+        "ONBOARDING_FINISH",
+        "CAPTURE_START",
+        "CAPTURE_RESTART",
+        "CAPTURE_RESTART",
+        "CAPTURE_STOP"
+      ],
+      "depth_bound": 7,
+      "invariant": "domain_bounds",
+      "mutation": "CAPTURE_STOP: the clamp on pending_uploads",
+      "refuted": true
+    }
+  ]
+}
