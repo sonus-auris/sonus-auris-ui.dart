@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:rxdart/rxdart.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/app_config.dart';
@@ -21,6 +22,19 @@ class RustPresenceSnapshot {
   final bool connected;
   final Set<String> onlineDeviceIds;
 }
+
+bool sameRustPresence(RustPresenceSnapshot a, RustPresenceSnapshot b) =>
+    a.connected == b.connected &&
+    a.onlineDeviceIds.length == b.onlineDeviceIds.length &&
+    a.onlineDeviceIds.containsAll(b.onlineDeviceIds);
+
+RustPresenceSnapshot rustPresenceSnapshot({
+  required bool connected,
+  Set<String> onlineDeviceIds = const <String>{},
+}) => RustPresenceSnapshot(
+  connected: connected,
+  onlineDeviceIds: Set<String>.unmodifiable(onlineDeviceIds),
+);
 
 Set<String> rustOnlineDeviceIds(Object? payload) {
   if (payload is! Map || payload['onlineDeviceIds'] is! List) {
@@ -40,8 +54,10 @@ class RustDevicePresenceClient {
   static const _maxReconnectDelay = Duration(minutes: 1);
 
   final RustPresenceWebSocketFactory _channelFactory;
-  final StreamController<RustPresenceSnapshot> _snapshots =
-      StreamController<RustPresenceSnapshot>.broadcast();
+  final BehaviorSubject<RustPresenceSnapshot> _snapshots =
+      BehaviorSubject<RustPresenceSnapshot>.seeded(
+        const RustPresenceSnapshot(),
+      );
 
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
@@ -50,10 +66,10 @@ class RustDevicePresenceClient {
   AppConfig? _config;
   String _deviceToken = '';
   int _reconnectAttempt = 0;
-  bool _connected = false;
   bool _closed = false;
 
-  Stream<RustPresenceSnapshot> get snapshots => _snapshots.stream;
+  Stream<RustPresenceSnapshot> get snapshots =>
+      _snapshots.distinct(sameRustPresence);
 
   static Uri presenceUri(AppConfig config) {
     final base = Uri.parse(config.backendBaseUrl.trim());
@@ -138,13 +154,11 @@ class RustDevicePresenceClient {
       if (decoded is! Map) return;
       final type = decoded['type']?.toString();
       if (type == 'ready') {
-        _connected = true;
         _reconnectAttempt = 0;
         _startHeartbeat();
-        _emit(const <String>{});
+        _emit(connected: true);
       } else if (type == 'presence') {
-        _connected = true;
-        _emit(rustOnlineDeviceIds(decoded));
+        _emit(connected: true, onlineDeviceIds: rustOnlineDeviceIds(decoded));
       }
     } catch (_) {
       // The fallback channel must never affect recording.
@@ -162,12 +176,15 @@ class RustDevicePresenceClient {
     });
   }
 
-  void _emit(Set<String> onlineDeviceIds) {
+  void _emit({
+    required bool connected,
+    Set<String> onlineDeviceIds = const <String>{},
+  }) {
     if (_snapshots.isClosed) return;
     _snapshots.add(
-      RustPresenceSnapshot(
-        connected: _connected,
-        onlineDeviceIds: Set<String>.unmodifiable(onlineDeviceIds),
+      rustPresenceSnapshot(
+        connected: connected,
+        onlineDeviceIds: onlineDeviceIds,
       ),
     );
   }
@@ -186,7 +203,6 @@ class RustDevicePresenceClient {
   }
 
   void _closeChannel() {
-    _connected = false;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _reconnectTimer?.cancel();
@@ -195,6 +211,6 @@ class RustDevicePresenceClient {
     _subscription = null;
     _channel?.sink.close();
     _channel = null;
-    _emit(const <String>{});
+    _emit(connected: false);
   }
 }
