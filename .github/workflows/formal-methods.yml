@@ -1,5 +1,32 @@
 name: Formal methods
 
+# ---------------------------------------------------------------------------
+# WHAT A PULL REQUEST RUN DOES AND DOES NOT CHECK
+#
+# On `pull_request` this workflow runs, for every model declared under formal/:
+#   - `quint typecheck` on the model and its test module
+#   - `quint test` (the deterministic trace suite)
+#   - `quint run` -- randomized simulation of the safety invariant, and
+#   - the reachability of every witness the manifest declares (enforced: an
+#     unreachable witness fails the build, see formal/ci/quint_ci.py)
+#
+# It does NOT run Apalache. `quint verify` needs a JVM and takes minutes per
+# invariant per model, and there are now three models here; running it on every
+# push to every branch is what would make this workflow get disabled. Apalache
+# runs on push to main, on the weekly schedule, and on workflow_dispatch, in
+# the `*-verification` jobs below. Those jobs are SKIPPED on pull requests,
+# which shows as a grey neutral result rather than a green one -- a PR must not
+# be able to claim a bounded-exhaustive result it never obtained.
+#
+# The defect-invariant obligations (see below) are deliberately not attempted
+# on pull requests either. They are only meaningful under an exhaustive
+# checker: random simulation failing to find a known counterexample is not
+# evidence that the defect was fixed, and reporting it as one would be exactly
+# the confusion those obligations exist to prevent.
+#
+# Every job writes what it actually checked into the run summary.
+# ---------------------------------------------------------------------------
+
 on:
   pull_request:
     paths:
@@ -16,6 +43,11 @@ on:
       - 'lib/src/services/s3_storage_client.dart'
       - 'lib/src/services/sound_recorder_backend_client.dart'
       - 'lib/src/retention/local_retention_policy.dart'
+      - 'lib/src/services/capture_resume_coordinator.dart'
+      - 'lib/src/services/segment_recorder.dart'
+      - 'lib/src/services/supabase_telemetry_realtime_client.dart'
+      - 'lib/src/services/supabase_device_presence_client.dart'
+      - 'lib/src/services/rust_device_presence_client.dart'
   push:
     branches: [main]
     paths:
@@ -32,6 +64,11 @@ on:
       - 'lib/src/services/s3_storage_client.dart'
       - 'lib/src/services/sound_recorder_backend_client.dart'
       - 'lib/src/retention/local_retention_policy.dart'
+      - 'lib/src/services/capture_resume_coordinator.dart'
+      - 'lib/src/services/segment_recorder.dart'
+      - 'lib/src/services/supabase_telemetry_realtime_client.dart'
+      - 'lib/src/services/supabase_device_presence_client.dart'
+      - 'lib/src/services/rust_device_presence_client.dart'
   schedule:
     - cron: '41 6 * * 2'
   workflow_dispatch:
@@ -51,17 +88,25 @@ jobs:
     name: Quint encrypted segment lifecycle
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      MANIFEST: formal/fm.toml
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
+      - name: Self-test the manifest-driven CI judgements
+        run: python3 formal/ci/quint_ci.py self-test
+
       - name: Check retention journal procedure and crash recovery
         run: python3 formal/retention_journal_model.py
 
       - name: Replay crash-after-delete JSON-lines witness
         run: |
+          # The `crash` step here discards the volatile in-memory segment view
+          # a real restart would lose. Removing it from this event list changes
+          # the resulting trace; see formal/retention_journal_model.py.
           printf '%s\n' \
             '{"op":"replay","backed_up":false,"events":["tombstone","delete","crash","recover"]}' \
             | python3 formal/retention_journal_model.py --json-stdin
@@ -70,6 +115,14 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+
+      - name: Cross-check the installed quint against the manifest pin
+        run: |
+          set -o pipefail
+          installed=$(npx --yes --package="$QUINT_PACKAGE" quint --version 2>&1 | tail -n 1)
+          echo "quint --version reports: $installed"
+          python3 formal/ci/quint_ci.py assert-toolchain \
+            --manifest "$MANIFEST" --actual "$installed"
 
       - name: Typecheck model and deterministic traces
         run: |
@@ -107,17 +160,22 @@ jobs:
         run: |
           mkdir -p .formal-artifacts/simulation
           set -o pipefail
+          # The witness list comes from the manifest, so it cannot drift away
+          # from it the way a hardcoded list did.
+          mapfile -t witnesses < <(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key witnesses --require-nonempty)
+          if [ "${#witnesses[@]}" -eq 0 ]; then
+            echo "::error::no witnesses could be read from $MANIFEST"
+            exit 1
+          fi
+          printf 'checking %d declared witnesses\n' "${#witnesses[@]}"
           npx --yes --package="$QUINT_PACKAGE" quint run \
             formal/segment_lifecycle.qnt \
             --main=segment_lifecycle \
             --max-samples=10000 \
             --max-steps=35 \
             --invariant=segment_lifecycle_safety \
-            --witnesses \
-              direct_upload_reached \
-              partial_remote_without_ack_reached \
-              retry_generation_reached \
-              retention_tombstone_reached \
+            --witnesses "${witnesses[@]}" \
             2>&1 | tee .formal-artifacts/simulation/quint-run.log
           npx --yes --package="$QUINT_PACKAGE" quint run \
             formal/capture_lifecycle.qnt \
@@ -134,6 +192,13 @@ jobs:
               paused_reached \
               failed_reached \
             2>&1 | tee .formal-artifacts/simulation/capture-quint-run.log
+
+      - name: Every declared witness must be reachable
+        run: |
+          # `quint run` exits 0 whether or not a witness was reached, so the
+          # step above proves nothing about reachability on its own.
+          python3 formal/ci/quint_ci.py assert-witnesses \
+            --manifest "$MANIFEST" --log .formal-artifacts/simulation/quint-run.log
 
       - name: Generate model-based testing traces
         run: |
@@ -185,7 +250,6 @@ jobs:
             printf 'event=%s\n' "$GITHUB_EVENT_NAME"
             printf 'runner_os=%s\n' "$RUNNER_OS"
             printf 'node=' && node --version
-            printf 'java=' && (java -version 2>&1 | head -n 1 || true)
             printf 'quint_package=%s\n' "$QUINT_PACKAGE"
             printf 'plaintext_retention_hours=100\n'
             sha256sum \
@@ -196,14 +260,337 @@ jobs:
               formal/capture_lifecycle_test.qnt \
               lib/src/app/capture_lifecycle_machine.dart \
               formal/retention_journal_model.py \
+              formal/ci/quint_ci.py \
               formal/RETENTION_PROCEDURE.md
           } > .formal-artifacts/provenance.txt
+
+      - name: Say what this run checked
+        if: always()
+        run: |
+          python3 formal/ci/quint_ci.py summary \
+            --manifest "$MANIFEST" --event "$GITHUB_EVENT_NAME" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload traces and provenance
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sonus-auris-segment-lifecycle-formal-artifacts
+          path: .formal-artifacts
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
+  encrypted-segment-lifecycle-verification:
+    name: Apalache encrypted segment lifecycle
+    # Skipped on pull requests. A skipped job is neutral, not green: a PR
+    # cannot show this as passed without it having run.
+    if: github.event_name != 'pull_request'
+    needs: encrypted-segment-lifecycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MANIFEST: formal/fm.toml
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install Java for bounded verification
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cross-check the installed quint against the manifest pin
+        run: |
+          set -o pipefail
+          installed=$(npx --yes --package="$QUINT_PACKAGE" quint --version 2>&1 | tail -n 1)
+          python3 formal/ci/quint_ci.py assert-toolchain \
+            --manifest "$MANIFEST" --actual "$installed"
+
+      - name: Exhaustively check bounded executions with Apalache
+        run: |
+          mkdir -p .formal-artifacts/verify
+          set -o pipefail
+          failures=0
+          while IFS= read -r invariant; do
+            [ -n "$invariant" ] || continue
+            log=".formal-artifacts/verify/$invariant.log"
+            status=0
+            npx --yes --package="$QUINT_PACKAGE" quint verify \
+              formal/segment_lifecycle.qnt \
+              --main=segment_lifecycle \
+              --max-steps=12 \
+              --invariant="$invariant" \
+              --out-itf=".formal-artifacts/verify/$invariant-counterexample-{seq}.itf.json" \
+              2>&1 | tee "$log" || status=$?
+            python3 formal/ci/quint_ci.py assert-invariant \
+              --name "$invariant" --log "$log" --status "$status" || failures=$((failures + 1))
+          done < <(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key invariants --require-nonempty)
+          exit "$failures"
+
+      - name: Upload counterexamples and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sonus-auris-segment-lifecycle-verification
+          path: .formal-artifacts
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
+  async-models:
+    name: Quint ${{ matrix.model }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: realtime_connection
+            manifest: formal/realtime_connection.fm.toml
+          - model: capture_resume
+            manifest: formal/capture_resume.fm.toml
+    env:
+      MANIFEST: ${{ matrix.manifest }}
+      MODEL: ${{ matrix.model }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Self-test the manifest-driven CI judgements
+        run: python3 formal/ci/quint_ci.py self-test
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Cross-check the installed quint against the manifest pin
+        run: |
+          set -o pipefail
+          installed=$(npx --yes --package="$QUINT_PACKAGE" quint --version 2>&1 | tail -n 1)
+          echo "quint --version reports: $installed"
+          python3 formal/ci/quint_ci.py assert-toolchain \
+            --manifest "$MANIFEST" --actual "$installed"
+
+      - name: Typecheck model and deterministic traces
+        run: |
+          mkdir -p ".formal-artifacts/$MODEL/typecheck"
+          set -o pipefail
+          status=0
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck "formal/$MODEL.qnt" \
+            2>&1 | tee ".formal-artifacts/$MODEL/typecheck/model.log" || status=$?
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck "formal/${MODEL}_test.qnt" \
+            2>&1 | tee ".formal-artifacts/$MODEL/typecheck/tests.log" || status=$?
+          exit "$status"
+
+      - name: Run deterministic state-machine traces
+        run: |
+          mkdir -p ".formal-artifacts/$MODEL/tests"
+          set -o pipefail
+          npx --yes --package="$QUINT_PACKAGE" quint test \
+            "formal/${MODEL}_test.qnt" \
+            --main="${MODEL}_test" \
+            --match='.*Test$' \
+            --out-itf=".formal-artifacts/$MODEL/tests/{test}-{seq}.itf.json" \
+            2>&1 | tee ".formal-artifacts/$MODEL/tests/quint-test.log"
+
+      - name: Simulate invariants and reach critical states
+        run: |
+          mkdir -p ".formal-artifacts/$MODEL/simulation"
+          set -o pipefail
+          samples=$(python3 formal/ci/quint_ci.py field --manifest "$MANIFEST" --key simulation.max_samples)
+          steps=$(python3 formal/ci/quint_ci.py field --manifest "$MANIFEST" --key simulation.max_steps)
+          invariant=$(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key invariants --require-nonempty | head -n 1)
+          mapfile -t witnesses < <(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key witnesses --require-nonempty)
+          if [ "${#witnesses[@]}" -eq 0 ] || [ -z "$invariant" ]; then
+            echo "::error::no invariant or witnesses could be read from $MANIFEST"
+            exit 1
+          fi
+          printf 'checking %d declared witnesses against %s\n' "${#witnesses[@]}" "$invariant"
+          npx --yes --package="$QUINT_PACKAGE" quint run \
+            "formal/$MODEL.qnt" \
+            --main="$MODEL" \
+            --max-samples="$samples" \
+            --max-steps="$steps" \
+            --invariant="$invariant" \
+            --witnesses "${witnesses[@]}" \
+            2>&1 | tee ".formal-artifacts/$MODEL/simulation/quint-run.log"
+
+      - name: Every declared witness must be reachable
+        run: |
+          python3 formal/ci/quint_ci.py assert-witnesses \
+            --manifest "$MANIFEST" --log ".formal-artifacts/$MODEL/simulation/quint-run.log"
+
+      - name: Generate model-based testing traces
+        run: |
+          mkdir -p ".formal-artifacts/$MODEL/mbt"
+          set -o pipefail
+          count=$(python3 formal/ci/quint_ci.py field --manifest "$MANIFEST" --key traces.count)
+          steps=$(python3 formal/ci/quint_ci.py field --manifest "$MANIFEST" --key traces.max_steps)
+          npx --yes --package="$QUINT_PACKAGE" quint run \
+            "formal/$MODEL.qnt" \
+            --main="$MODEL" \
+            --max-samples=500 \
+            --max-steps="$steps" \
+            --n-traces="$count" \
+            --mbt \
+            --out-itf=".formal-artifacts/$MODEL/mbt/$MODEL-{seq}.itf.json" \
+            2>&1 | tee ".formal-artifacts/$MODEL/mbt/quint-run.log"
+
+      - name: Record verification inputs
+        if: always()
+        run: |
+          mkdir -p ".formal-artifacts/$MODEL"
+          {
+            printf 'commit=%s\n' "$GITHUB_SHA"
+            printf 'event=%s\n' "$GITHUB_EVENT_NAME"
+            printf 'runner_os=%s\n' "$RUNNER_OS"
+            printf 'node=' && node --version
+            printf 'quint_package=%s\n' "$QUINT_PACKAGE"
+            sha256sum \
+              "$MANIFEST" \
+              "formal/$MODEL.qnt" \
+              "formal/${MODEL}_test.qnt" \
+              formal/ci/quint_ci.py
+          } > ".formal-artifacts/$MODEL/provenance.txt"
+
+      - name: Say what this run checked
+        if: always()
+        run: |
+          python3 formal/ci/quint_ci.py summary \
+            --manifest "$MANIFEST" --event "$GITHUB_EVENT_NAME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload traces and provenance
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sonus-auris-${{ matrix.model }}-formal-artifacts
+          path: .formal-artifacts
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+
+  async-models-verification:
+    name: Apalache ${{ matrix.model }}
+    # Skipped on pull requests -- see the header comment. The defect-invariant
+    # obligations below are only meaningful under an exhaustive checker.
+    if: github.event_name != 'pull_request'
+    needs: async-models
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: realtime_connection
+            manifest: formal/realtime_connection.fm.toml
+          - model: capture_resume
+            manifest: formal/capture_resume.fm.toml
+    env:
+      MANIFEST: ${{ matrix.manifest }}
+      MODEL: ${{ matrix.model }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install Java for bounded verification
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cross-check the installed quint against the manifest pin
+        run: |
+          set -o pipefail
+          installed=$(npx --yes --package="$QUINT_PACKAGE" quint --version 2>&1 | tail -n 1)
+          python3 formal/ci/quint_ci.py assert-toolchain \
+            --manifest "$MANIFEST" --actual "$installed"
+
+      - name: Invariants must hold
+        run: |
+          mkdir -p ".formal-artifacts/$MODEL/verify"
+          set -o pipefail
+          steps=$(python3 formal/ci/quint_ci.py field --manifest "$MANIFEST" --key verification.max_steps)
+          failures=0
+          while IFS= read -r invariant; do
+            [ -n "$invariant" ] || continue
+            log=".formal-artifacts/$MODEL/verify/$invariant.log"
+            status=0
+            npx --yes --package="$QUINT_PACKAGE" quint verify \
+              "formal/$MODEL.qnt" \
+              --main="$MODEL" \
+              --max-steps="$steps" \
+              --invariant="$invariant" \
+              --out-itf=".formal-artifacts/$MODEL/verify/$invariant-counterexample-{seq}.itf.json" \
+              2>&1 | tee "$log" || status=$?
+            python3 formal/ci/quint_ci.py assert-invariant \
+              --name "$invariant" --log "$log" --status "$status" || failures=$((failures + 1))
+          done < <(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key invariants --require-nonempty)
+          exit "$failures"
+
+      - name: Declared defect invariants must each produce a counterexample
+        run: |
+          # These models are faithful transliterations of the shipped Dart,
+          # defects included. Each `defect_invariants` entry is expected to
+          # FAIL; the counterexample is the deliverable. The judgement is
+          # therefore inverted, and an unexpected pass is reported with its own
+          # message -- because under this convention a model that has rotted
+          # into vacuity passes every one of them and reads as a row of fixed
+          # bugs. See formal/ci/quint_ci.py and formal/ASYNC_MODELS.md.
+          mkdir -p ".formal-artifacts/$MODEL/defects"
+          set -o pipefail
+          steps=$(python3 formal/ci/quint_ci.py field --manifest "$MANIFEST" --key verification.max_steps)
+          declared=0
+          failures=0
+          while IFS= read -r defect; do
+            [ -n "$defect" ] || continue
+            declared=$((declared + 1))
+            log=".formal-artifacts/$MODEL/defects/$defect.log"
+            status=0
+            npx --yes --package="$QUINT_PACKAGE" quint verify \
+              "formal/$MODEL.qnt" \
+              --main="$MODEL" \
+              --max-steps="$steps" \
+              --invariant="$defect" \
+              --out-itf=".formal-artifacts/$MODEL/defects/$defect-counterexample-{seq}.itf.json" \
+              2>&1 | tee "$log" || status=$?
+            python3 formal/ci/quint_ci.py assert-defect \
+              --name "$defect" --log "$log" --status "$status" || failures=$((failures + 1))
+          done < <(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key defect_invariants --require-nonempty)
+          if [ "$declared" -eq 0 ]; then
+            echo "::error::$MANIFEST declares defect_invariants, but none reached this step"
+            exit 1
+          fi
+          printf '%d declared defect invariant(s) checked, %d unresolved\n' "$declared" "$failures"
+          exit "$failures"
+
+      - name: Upload counterexamples and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sonus-auris-${{ matrix.model }}-verification
           path: .formal-artifacts
           include-hidden-files: true
           if-no-files-found: warn

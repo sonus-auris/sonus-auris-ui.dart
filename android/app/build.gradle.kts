@@ -36,9 +36,30 @@ android {
     defaultConfig {
         // Permanent Play Store identity. Never change after the first upload.
         applicationId = "com.ores.sonus_auris"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // Pinned device floor, not `flutter.minSdkVersion`. That property is a
+        // moving Flutter default: a toolchain upgrade would silently change
+        // which handsets can install Sonus Auris and which OS behaviours the
+        // microphone foreground-service path must support. 24 (Android 7.0) is
+        // AGP 9's supported floor and what the Play listing and the physical
+        // test matrix are written against. Changing it is a product decision.
+        // The two branches below make any divergence from the Flutter default
+        // visible instead of silent: a higher Flutter floor fails the build, a
+        // lower one logs that this pin is deliberately stricter.
+        val sonusMinSdk = 24
+        if (flutter.minSdkVersion > sonusMinSdk) {
+            throw GradleException(
+                "Flutter's minSdkVersion floor is now ${flutter.minSdkVersion}, above the " +
+                "pinned minSdk $sonusMinSdk. Raising the pin drops devices from the store " +
+                "listing: decide deliberately, then update this pin and docs/mobile-ci.md."
+            )
+        }
+        if (flutter.minSdkVersion < sonusMinSdk) {
+            logger.lifecycle(
+                "Sonus Auris pins minSdk $sonusMinSdk; Flutter's default floor is " +
+                "${flutter.minSdkVersion}. The pin is intentionally stricter."
+            )
+        }
+        minSdk = sonusMinSdk
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -76,11 +97,22 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
-            // Keep rules for TFLite's reflective GPU-delegate references.
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            // R8 is deliberately OFF. This app is mostly Dart behind platform
+            // channels (MainActivity + jni/jni_flutter bindings) and pulls in
+            // reflective natives (tflite_flutter, in_app_purchase, foreground
+            // service, secure storage), so shrinking/obfuscating the Java side
+            // buys little size (the Dart AOT blob dominates) and risks
+            // silently breaking a reflective lookup only in release. Turning it
+            // on is a separate, testable change: set both flags below to true,
+            // restore `proguardFiles(getDefaultProguardFile(
+            // "proguard-android-optimize.txt"), "proguard-rules.pro")`, and
+            // point Play's deobfuscation upload at the real R8 output
+            // (build/app/outputs/mapping/release/mapping.txt) — build/symbols/
+            // holds Dart obfuscation symbols and is NOT an R8 mapping.
+            // Stating this explicitly beats the previous state, where
+            // proguardFiles were configured but never applied.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

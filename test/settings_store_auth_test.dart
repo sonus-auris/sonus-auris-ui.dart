@@ -67,21 +67,33 @@ void main() {
     expect(restored.s3SecretAccessKey, 's3-secret');
   });
 
-  test('capture authentication intents persist and clear', () async {
-    final store = SettingsStore(secureStorage: const FlutterSecureStorage());
+  test(
+    'capture resume intent survives sign-out screen and is clearable',
+    () async {
+      final store = SettingsStore(secureStorage: const FlutterSecureStorage());
 
-    expect(await store.loadResumeCaptureAfterSignIn(), isFalse);
-    expect(await store.loadAllowSignedOutRecording(), isFalse);
-    await store.saveResumeCaptureAfterSignIn(true);
-    await store.saveAllowSignedOutRecording(true);
-    expect(await store.loadResumeCaptureAfterSignIn(), isTrue);
-    expect(await store.loadAllowSignedOutRecording(), isTrue);
+      expect(await store.loadResumeCaptureAfterSignIn(), isFalse);
+      await store.saveResumeCaptureAfterSignIn(true);
+      expect(await store.loadResumeCaptureAfterSignIn(), isTrue);
 
-    await store.saveResumeCaptureAfterSignIn(false);
-    await store.saveAllowSignedOutRecording(false);
-    expect(await store.loadResumeCaptureAfterSignIn(), isFalse);
-    expect(await store.loadAllowSignedOutRecording(), isFalse);
-  });
+      await store.saveResumeCaptureAfterSignIn(false);
+      expect(await store.loadResumeCaptureAfterSignIn(), isFalse);
+    },
+  );
+
+  test(
+    'signed-out recording is persisted only after explicit opt-in',
+    () async {
+      final store = SettingsStore(secureStorage: const FlutterSecureStorage());
+
+      expect(await store.loadAllowSignedOutRecording(), isFalse);
+      await store.saveAllowSignedOutRecording(true);
+      expect(await store.loadAllowSignedOutRecording(), isTrue);
+
+      await store.saveAllowSignedOutRecording(false);
+      expect(await store.loadAllowSignedOutRecording(), isFalse);
+    },
+  );
 
   test('pending PKCE state is secure, expiring, and clearable', () async {
     final store = SettingsStore(secureStorage: const FlutterSecureStorage());

@@ -24,6 +24,11 @@ class RecordingSegment {
     required this.byteSize,
     required this.uploadStatus,
     this.captureSessionId = '',
+    this.blockShortId = '',
+    this.blockUuid = '',
+    this.handoffId,
+    this.handoffFromCaptureSessionId,
+    this.handoffOverlapMillis = 0,
     this.sequence = 0,
     this.sampleRate = 0,
     this.channels = 0,
@@ -50,6 +55,18 @@ class RecordingSegment {
   final DateTime startedAtUtc;
   final DateTime endedAtUtc;
   final String captureSessionId;
+
+  /// Readable, privacy-preserving lookup key embedded in [id].
+  final String blockShortId;
+
+  /// Full UUIDv7 uniqueness component embedded in [id].
+  final String blockUuid;
+
+  /// Reconfiguration lineage. Overlapping wall-clock intervals are valid when
+  /// two capture sessions share this handoff relationship.
+  final String? handoffId;
+  final String? handoffFromCaptureSessionId;
+  final int handoffOverlapMillis;
   final int sequence;
   final int sampleRate;
   final int channels;
@@ -142,6 +159,11 @@ class RecordingSegment {
     DateTime? startedAtUtc,
     DateTime? endedAtUtc,
     String? captureSessionId,
+    String? blockShortId,
+    String? blockUuid,
+    Object? handoffId = _unset,
+    Object? handoffFromCaptureSessionId = _unset,
+    int? handoffOverlapMillis,
     int? sequence,
     int? sampleRate,
     int? channels,
@@ -170,6 +192,16 @@ class RecordingSegment {
       startedAtUtc: startedAtUtc ?? this.startedAtUtc,
       endedAtUtc: endedAtUtc ?? this.endedAtUtc,
       captureSessionId: captureSessionId ?? this.captureSessionId,
+      blockShortId: blockShortId ?? this.blockShortId,
+      blockUuid: blockUuid ?? this.blockUuid,
+      handoffId: identical(handoffId, _unset)
+          ? this.handoffId
+          : handoffId as String?,
+      handoffFromCaptureSessionId:
+          identical(handoffFromCaptureSessionId, _unset)
+          ? this.handoffFromCaptureSessionId
+          : handoffFromCaptureSessionId as String?,
+      handoffOverlapMillis: handoffOverlapMillis ?? this.handoffOverlapMillis,
       sequence: sequence ?? this.sequence,
       sampleRate: sampleRate ?? this.sampleRate,
       channels: channels ?? this.channels,
@@ -215,6 +247,11 @@ class RecordingSegment {
       'startedAtUtc': startedAtUtc.toIso8601String(),
       'endedAtUtc': endedAtUtc.toIso8601String(),
       'captureSessionId': captureSessionId,
+      'blockShortId': blockShortId,
+      'blockUuid': blockUuid,
+      'handoffId': handoffId,
+      'handoffFromCaptureSessionId': handoffFromCaptureSessionId,
+      'handoffOverlapMillis': handoffOverlapMillis,
       'sequence': sequence,
       'sampleRate': sampleRate,
       'channels': channels,
@@ -256,6 +293,12 @@ class RecordingSegment {
       startedAtUtc: DateTime.parse(json['startedAtUtc'] as String).toUtc(),
       endedAtUtc: DateTime.parse(json['endedAtUtc'] as String).toUtc(),
       captureSessionId: json['captureSessionId'] as String? ?? '',
+      blockShortId: json['blockShortId'] as String? ?? '',
+      blockUuid: json['blockUuid'] as String? ?? '',
+      handoffId: json['handoffId'] as String?,
+      handoffFromCaptureSessionId:
+          json['handoffFromCaptureSessionId'] as String?,
+      handoffOverlapMillis: _asInt(json['handoffOverlapMillis']),
       sequence: _asInt(json['sequence']),
       sampleRate: _asInt(json['sampleRate']),
       channels: _asInt(json['channels']),

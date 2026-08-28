@@ -42,6 +42,7 @@ class AuthenticatedCapturePolicy {
     _signedIn = signedIn;
   }
 
+  /// Returns true when an in-flight/live recorder must be stopped.
   bool signedOut({
     required bool isRecording,
     required bool isStarting,
@@ -58,17 +59,20 @@ class AuthenticatedCapturePolicy {
     return wasActive && !keepRecording;
   }
 
+  /// Returns true only when completed authentication should restart capture.
   bool signedIn() {
     _signedIn = true;
     _allowSignedOutRecording = false;
     return mayRecord && _resumePending;
   }
 
+  /// An explicit user/voice/schedule stop cancels any deferred auth resume.
   void stoppedExplicitly() {
     _resumePending = false;
     _allowSignedOutRecording = false;
   }
 
+  /// Clear the deferred intent only after the recorder is actually live.
   void resumedSuccessfully() {
     _resumePending = false;
   }

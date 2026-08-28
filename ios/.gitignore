@@ -19,6 +19,8 @@ Flutter/App.framework
 Flutter/Flutter.framework
 Flutter/Flutter.podspec
 Flutter/Generated.xcconfig
+# Generated per-machine/per-run signing settings (team id, profile name).
+Flutter/Signing.xcconfig
 Flutter/ephemeral/
 Flutter/app.flx
 Flutter/app.zip

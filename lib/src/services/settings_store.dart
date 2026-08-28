@@ -238,6 +238,12 @@ class SettingsStore {
     await prefs.setString(_consentRecordKey, jsonEncode(record.toJson()));
   }
 
+  /// Whether capture was live (or starting) when authentication was lost.
+  ///
+  /// This contains no account data or credential, so SharedPreferences is the
+  /// appropriate durable store. It survives a process restart on the sign-in
+  /// screen and is cleared only after capture resumes or the user explicitly
+  /// stops recording.
   Future<bool> loadResumeCaptureAfterSignIn() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_resumeCaptureAfterSignInKey) ?? false;
@@ -252,6 +258,9 @@ class SettingsStore {
     }
   }
 
+  /// Explicit opt-in made from the sign-out confirmation. It permits an
+  /// already-active local recorder to survive the signed-out gate and process
+  /// restarts; it is never enabled merely because auto-start is configured.
   Future<bool> loadAllowSignedOutRecording() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_allowSignedOutRecordingKey) ?? false;

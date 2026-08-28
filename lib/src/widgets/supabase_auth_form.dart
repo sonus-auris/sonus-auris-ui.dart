@@ -3,11 +3,10 @@ import 'package:flutter/services.dart';
 
 import '../services/supabase_key_policy.dart';
 
-/// Shared, validated passwordless Supabase sign-in form used during onboarding
-/// and from Configure. A single email-code flow covers both sign-in and
-/// sign-up (an unknown address gets an account the moment its first code is
-/// verified), so keeping both entry points on one widget prevents the first-run
-/// and returning-user flows from drifting apart.
+/// Shared, validated passwordless Supabase sign-in form used by the app-level
+/// authentication gate and first-run onboarding. A single email-code flow
+/// covers both sign-in and sign-up (an unknown address gets an account the
+/// moment its first code is verified).
 ///
 /// The code step requires the hosted Supabase confirmation and magic-link
 /// templates to render `{{ .Token }}` only. Current sign-in emails must not

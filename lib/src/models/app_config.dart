@@ -9,6 +9,7 @@ import 'upload_network_policy.dart';
 class AppConfig {
   static const defaultBackendBaseUrl = String.fromEnvironment(
     'SONUS_BACKEND_BASE_URL',
+    defaultValue: 'https://api.sonusauris.app',
   );
   static const defaultSupabaseUrl = String.fromEnvironment(
     'SONUS_SUPABASE_URL',

@@ -7,7 +7,9 @@ REPO_AAB = "../build/app/outputs/bundle/release/app-release.aab"
 platform :android do
   desc "Build a signed release App Bundle (delegates to the repo build script)"
   lane :build do
-    sh("../scripts/release/android-build-aab.sh")
+    # fastlane's `sh` runs from the fastlane/ directory, not the project root,
+    # so a repo-root script needs two levels up (android/fastlane -> repo root).
+    sh("../../scripts/release/android-build-aab.sh")
   end
 
   desc "Dry run: validate the .aab + listing metadata against Play WITHOUT uploading"
@@ -27,7 +29,14 @@ platform :android do
       track: "internal",
       release_status: "draft",   # never auto-promotes; review in the console
       skip_upload_apk: true,
-      mapping_paths: Dir["../build/symbols/*"].first ? Dir["../build/symbols/*"] : [],
+      # No mapping_paths on purpose. R8 is disabled (isMinifyEnabled = false in
+      # app/build.gradle.kts), so no build/app/outputs/mapping/release/mapping.txt
+      # exists. build/symbols/ holds Dart obfuscation symbols from
+      # --split-debug-info; those are NOT a Play deobfuscation mapping and
+      # uploading them there produces a bogus mapping, not readable stacks.
+      # Retain build/symbols/ beside the release (CI already archives it) and
+      # symbolicate Dart stacks with `flutter symbolize`. If R8 is ever enabled,
+      # set mapping_paths to the real mapping.txt.
     )
   end
 
