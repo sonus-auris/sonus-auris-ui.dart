@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:rxdart/rxdart.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/app_config.dart';
@@ -54,6 +55,19 @@ class RustPresenceSnapshot {
   final Set<String> onlineDeviceIds;
 }
 
+bool sameRustPresence(RustPresenceSnapshot a, RustPresenceSnapshot b) =>
+    a.connected == b.connected &&
+    a.onlineDeviceIds.length == b.onlineDeviceIds.length &&
+    a.onlineDeviceIds.containsAll(b.onlineDeviceIds);
+
+RustPresenceSnapshot rustPresenceSnapshot({
+  required bool connected,
+  Set<String> onlineDeviceIds = const <String>{},
+}) => RustPresenceSnapshot(
+  connected: connected,
+  onlineDeviceIds: Set<String>.unmodifiable(onlineDeviceIds),
+);
+
 Set<String> rustOnlineDeviceIds(Object? payload) {
   if (payload is! Map || payload['onlineDeviceIds'] is! List) {
     return const <String>{};
@@ -73,8 +87,10 @@ class RustDevicePresenceClient {
   static const _heartbeatInterval = Duration(seconds: 25);
 
   final RustPresenceWebSocketFactory _channelFactory;
-  final StreamController<RustPresenceSnapshot> _snapshots =
-      StreamController<RustPresenceSnapshot>.broadcast();
+  final BehaviorSubject<RustPresenceSnapshot> _snapshots =
+      BehaviorSubject<RustPresenceSnapshot>.seeded(
+        const RustPresenceSnapshot(),
+      );
 
   RustPresenceChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
@@ -84,7 +100,8 @@ class RustDevicePresenceClient {
   String _deviceToken = '';
   RustPresenceLifecycle _lifecycle = const RustPresenceLifecycle();
 
-  Stream<RustPresenceSnapshot> get snapshots => _snapshots.stream;
+  Stream<RustPresenceSnapshot> get snapshots =>
+      _snapshots.distinct(sameRustPresence);
   RustPresenceLifecycle get lifecycle => _lifecycle;
 
   static Uri presenceUri(AppConfig config) {
@@ -269,9 +286,9 @@ class RustDevicePresenceClient {
   void _emit(Set<String> onlineDeviceIds) {
     if (_snapshots.isClosed) return;
     _snapshots.add(
-      RustPresenceSnapshot(
+      rustPresenceSnapshot(
         connected: _lifecycle.acceptsPresence,
-        onlineDeviceIds: Set<String>.unmodifiable(onlineDeviceIds),
+        onlineDeviceIds: onlineDeviceIds,
       ),
     );
   }
