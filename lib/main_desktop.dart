@@ -35,6 +35,7 @@ import 'package:window_manager/window_manager.dart';
 import 'src/app/app_controller.dart';
 import 'src/platform/runtime_platform.dart';
 import 'src/app/app_view_model.dart';
+import 'src/app/capture_lifecycle_machine.dart';
 import 'src/models/cloud_connection.dart';
 import 'src/models/cloud_provider.dart';
 import 'src/models/consent.dart';
@@ -556,40 +557,91 @@ class _DesktopRootState extends State<_DesktopRoot> {
   }
 
   Future<void> _accountAction(AppViewModel vm) async {
-    final keepRecording = await showDialog<bool>(
+    if (vm.isSignedIn) {
+      final keepRecording = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Sign out of Sonus Auris?'),
+          content: Text(
+            vm.recorder.isRecording
+                ? 'By default, signing out pauses recording and resumes it after your next verified sign-in. You may explicitly keep local recording active instead.'
+                : 'You will return to the sign-in screen.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            if (vm.recorder.isRecording)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Keep recording and sign out'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(
+                vm.recorder.isRecording
+                    ? 'Stop recording and sign out'
+                    : 'Sign out',
+              ),
+            ),
+          ],
+        ),
+      );
+      if (keepRecording == null || !mounted) {
+        return;
+      }
+      await widget.controller.signOutSupabase(keepRecording: keepRecording);
+      return;
+    }
+    await _showSignInDialog();
+  }
+
+  Future<void> _showSignInDialog() async {
+    final email = TextEditingController();
+    final code = TextEditingController();
+    await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Sign out of Sonus Auris?'),
-        content: Text(
-          vm.recorder.isRecording
-              ? 'By default, signing out pauses recording and resumes it after your next verified sign-in. You may explicitly keep local recording active instead.'
-              : 'You will return to the sign-in screen.',
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign in'),
+        content: SizedBox(
+          width: 440,
+          child: StreamBuilder(
+            stream: widget.controller.accountStatus,
+            initialData: widget.controller.accountStatusValue,
+            builder: (context, snapshot) {
+              final status = snapshot.data;
+              final needsMfa =
+                  status?.mfaEnrollmentRequired == true ||
+                  status?.mfaRequired == true ||
+                  status?.mfaCheckFailed == true;
+              if (needsMfa) {
+                return SupabaseMfaGate(
+                  controller: widget.controller,
+                  onAuthorized: () => Navigator.pop(ctx),
+                );
+              }
+              return SupabaseAuthForm(
+                emailController: email,
+                codeController: code,
+                onRequestCode: (email) =>
+                    widget.controller.requestSupabaseEmailOtp(email: email),
+                onSubmitCode: (email, code) => widget.controller
+                    .confirmSupabaseEmailOtp(email: email, code: code),
+              );
+            },
+          ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          if (vm.recorder.isRecording)
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Keep recording and sign out'),
-            ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(
-              vm.recorder.isRecording
-                  ? 'Stop recording and sign out'
-                  : 'Sign out',
-            ),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
           ),
         ],
       ),
     );
-    if (keepRecording == null || !mounted) {
-      return;
-    }
-    await widget.controller.signOutSupabase(keepRecording: keepRecording);
+    email.dispose();
+    code.dispose();
   }
 }
 
@@ -800,13 +852,22 @@ class _ThisDevicePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final recording = vm.recorder.isRecording;
+    final lifecycle = vm.captureLifecycle;
+    final lifecycleLabel = switch (lifecycle.phase) {
+      CapturePhase.stopped => 'Stopped',
+      CapturePhase.starting => 'Starting…',
+      CapturePhase.recording => 'Recording',
+      CapturePhase.stopping => 'Stopping…',
+      CapturePhase.restarting => 'Restarting…',
+      CapturePhase.paused => 'Paused',
+      CapturePhase.failed => 'Needs attention',
+    };
     final peak = ((vm.recorder.peakDb + 60) / 60).clamp(0.0, 1.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          recording ? 'Recording' : 'Stopped',
+          lifecycleLabel,
           style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
         ),
         Text(
@@ -819,20 +880,24 @@ class _ThisDevicePanel extends StatelessWidget {
           runSpacing: 12,
           children: [
             FilledButton.icon(
-              onPressed: recording || vm.recorder.isStarting
-                  ? null
-                  : controller.startRecording,
+              onPressed: lifecycle.capabilities.canStart
+                  ? controller.startRecording
+                  : null,
               icon: const Icon(Icons.fiber_manual_record),
               label: const Text('Record'),
               style: FilledButton.styleFrom(backgroundColor: _greenBright),
             ),
             OutlinedButton.icon(
-              onPressed: recording ? controller.stopRecording : null,
+              onPressed: lifecycle.capabilities.canStop
+                  ? controller.stopRecording
+                  : null,
               icon: const Icon(Icons.stop),
               label: const Text('Stop'),
             ),
             OutlinedButton.icon(
-              onPressed: recording ? controller.restartRecording : null,
+              onPressed: lifecycle.capabilities.canRestart
+                  ? controller.restartRecording
+                  : null,
               icon: const Icon(Icons.refresh),
               label: const Text('Restart'),
             ),

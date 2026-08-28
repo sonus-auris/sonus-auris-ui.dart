@@ -217,7 +217,7 @@ class AuthClient {
       'token',
       {'auth_code': code, 'code_verifier': codeVerifier},
       'This legacy sign-in link is invalid or expired. Request a fresh email '
-      'code.',
+          'code.',
       query: {'grant_type': 'pkce'},
     );
     return SupabaseSession.fromJson(json);
@@ -230,11 +230,11 @@ class AuthClient {
   }) async {
     _requireEmail(email);
     final normalizedCode = _requireSixDigitCode(code);
-    final json = await _post(
-      'verify',
-      {'type': 'email', 'email': email.trim(), 'token': normalizedCode},
-      'That code was not accepted. Request a fresh one and try again.',
-    );
+    final json = await _post('verify', {
+      'type': 'email',
+      'email': email.trim(),
+      'token': normalizedCode,
+    }, 'That code was not accepted. Request a fresh one and try again.');
     return SupabaseSession.fromJson(json);
   }
 
@@ -292,7 +292,7 @@ class AuthClient {
         'verify',
         {'type': 'magiclink', 'token_hash': tokenHash},
         'That legacy sign-in link was not accepted. Request a fresh email code '
-        'and try again.',
+            'and try again.',
       );
       return SupabaseSession.fromJson(json);
     }
