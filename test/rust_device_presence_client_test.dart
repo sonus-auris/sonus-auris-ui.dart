@@ -199,4 +199,29 @@ void main() {
       expect(async.pendingTimers, isEmpty);
     });
   });
+
+  test('connection snapshots are explicit values, not a stored flag', () {
+    expect(rustPresenceSnapshot(connected: true).connected, isTrue);
+    expect(
+      sameRustPresence(
+        rustPresenceSnapshot(connected: false),
+        rustPresenceSnapshot(connected: false),
+      ),
+      isTrue,
+    );
+    expect(
+      sameRustPresence(
+        rustPresenceSnapshot(connected: false),
+        rustPresenceSnapshot(connected: true),
+      ),
+      isFalse,
+    );
+    expect(
+      sameRustPresence(
+        rustPresenceSnapshot(connected: true, onlineDeviceIds: {'a'}),
+        rustPresenceSnapshot(connected: true, onlineDeviceIds: {'a'}),
+      ),
+      isTrue,
+    );
+  });
 }
