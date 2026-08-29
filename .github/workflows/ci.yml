@@ -32,6 +32,10 @@ jobs:
           cache: true
 
       - run: flutter --version
+
+      - name: Restore integrity-pinned Zed dependencies
+        run: scripts/ci/restore-zed-dependencies.sh
+
       - run: flutter pub get
 
       - name: Install store-listing OCR verifier
@@ -70,6 +74,11 @@ jobs:
           cache: true
 
       - run: flutter --version
+
+      - name: Restore integrity-pinned Zed dependencies
+        working-directory: .
+        run: scripts/ci/restore-zed-dependencies.sh
+
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
@@ -95,6 +104,10 @@ jobs:
           cache: true
 
       - run: flutter --version
+
+      - name: Restore integrity-pinned Zed dependencies
+        run: scripts/ci/restore-zed-dependencies.sh
+
       - run: flutter pub get
 
       # The runner image already ships Google Chrome, and chromedriver resolves
