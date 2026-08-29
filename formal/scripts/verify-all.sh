@@ -35,7 +35,7 @@
 #   reported, counted, and visible in the matrix; it is never silent.
 #
 # Usage:
-#   formal/scripts/verify-all.sh [all|list|manifests|quint|apalache|tlc|stateright|kani|retention]
+#   formal/scripts/verify-all.sh [all|list|manifests|quint|apalache|tlc|playback-tlc|stateright|kani|retention]
 #
 # Exit status: non-zero if any checker FAILED. Skips do not fail the run by
 # default; set STRICT=1 to make a skip a failure, which is what a release gate
@@ -400,6 +400,26 @@ step_tlc() {
   return "$status"
 }
 
+# The playback session has a hand-written TLA+ model and does not depend on
+# Quint's npm-distributed compiler. Keep it separate from [step_tlc] so a
+# machine without npm can still run the pinned explicit-state checker.
+step_playback_session_tlc() {
+  local runner="$repo_root/formal/scripts/check-playback-session-tlc.sh"
+  [[ -x "$runner" ]] || {
+    absent "formal/scripts/check-playback-session-tlc.sh is missing or not executable"
+    return $?
+  }
+  require_timeout || return $?
+  require_java || return $?
+  local status=0
+  guard "$runner" all || status=$?
+  if [[ "$status" -eq "$EXIT_TOOL_ABSENT" ]]; then
+    absent "the pinned tla2tools.jar is absent; run formal/scripts/fetch-tla2tools.sh"
+    return $?
+  fi
+  return "$status"
+}
+
 step_stateright() {
   local crate="$repo_root/formal/stateright"
   [[ -f "$crate/Cargo.toml" ]] || { absent "no Stateright crate in this repository"; return $?; }
@@ -482,6 +502,7 @@ run_all() {
   run_step quint "typecheck, tests, simulation" step_quint
   run_step apalache "bounded symbolic (engine 1)" step_apalache
   run_step tlc "explicit-state (engine 2)" step_tlc
+  run_step playback-tlc "playback session (pinned TLC)" step_playback_session_tlc
   run_step stateright "explicit-state, Rust model" step_stateright
   run_step kani "bounded, PRODUCTION Rust" step_kani
   print_matrix
@@ -510,6 +531,7 @@ run_list() {
     "quint|npx|formal" \
     "apalache|java|formal" \
     "tlc|java|formal/scripts/check-tlc.sh" \
+    "playback-tlc|java|formal/scripts/check-playback-session-tlc.sh" \
     "stateright|cargo|formal/stateright/Cargo.toml" \
     "kani|cargo-kani|src/service.rs" \
     "retention|python3|formal/retention_journal_model.py"; do
@@ -518,6 +540,10 @@ run_list() {
     artefact=${probe##*|}
     if [[ ! -e "$repo_root/$artefact" ]]; then
       printf '  %-12s N/A  (this repository has no %s)\n' "$name" "$artefact"
+    elif [[ "$cmd" == "java" ]] && java -version >/dev/null 2>&1; then
+      printf '  %-12s ready (%s runtime found)\n' "$name" "$cmd"
+    elif [[ "$cmd" == "java" ]]; then
+      printf '  %-12s SKIP (%s launcher exists but no runtime is available)\n' "$name" "$cmd"
     elif have "$cmd"; then
       printf '  %-12s ready (%s found)\n' "$name" "$cmd"
     else
@@ -551,6 +577,10 @@ case "$mode" in
     run_step tlc "explicit-state (engine 2)" step_tlc
     print_matrix
     ;;
+  playback-tlc)
+    run_step playback-tlc "playback session (pinned TLC)" step_playback_session_tlc
+    print_matrix
+    ;;
   stateright)
     run_step stateright "explicit-state, Rust model" step_stateright
     print_matrix
@@ -564,7 +594,7 @@ case "$mode" in
     print_matrix
     ;;
   *)
-    echo "usage: $0 [all|list|manifests|quint|apalache|tlc|stateright|kani|retention]" >&2
+    echo "usage: $0 [all|list|manifests|quint|apalache|tlc|playback-tlc|stateright|kani|retention]" >&2
     exit 2
     ;;
 esac

@@ -104,7 +104,6 @@ fi
 need curl
 mkdir -p "$(dirname "$jar")"
 tmp="$jar.partial.$$"
-trap 'rm -f "$tmp"' EXIT
 
 note "fetching $url"
 if ! curl --fail --location --silent --show-error --retry 3 --retry-delay 2 \
@@ -121,9 +120,14 @@ if [[ "$actual" != "$expected" ]]; then
   expected $expected
   actual   $actual
 Either the release asset was replaced upstream (a real finding -- do not
-silently update the pin) or the download was corrupted."
+silently update the pin) or the download was corrupted. The rejected bytes
+remain at $tmp for inspection."
 fi
 
-mv "$tmp" "$jar"
-trap - EXIT
+if [[ -f "$jar" ]]; then
+  backup="$jar.backup.$(date -u +%Y%m%dT%H%M%SZ).$$"
+  mv -- "$jar" "$backup"
+  note "preserved the previous jar at ${backup#"$repo_root/"}"
+fi
+mv -- "$tmp" "$jar"
 note "tla2tools.jar fetched and verified: ${jar#"$repo_root/"}"

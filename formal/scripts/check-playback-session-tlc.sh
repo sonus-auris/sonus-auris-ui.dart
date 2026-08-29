@@ -39,7 +39,9 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 module="playback_session"
 spec="$repo_root/formal/tlc/$module.tla"
-artifacts="$repo_root/.formal-artifacts/tlc/$module"
+artifacts_root="$repo_root/.formal-artifacts/tlc/$module"
+run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+artifacts="$artifacts_root/$run_id"
 jar="${TLA2TOOLS_JAR:-$repo_root/formal/tools/tla2tools.jar}"
 workers="${TLC_WORKERS:-auto}"
 heap="${TLC_HEAP:-4g}"
@@ -96,6 +98,8 @@ fi
 
 need java
 need awk
+java -version >/dev/null 2>&1 ||
+  fail 2 "a java launcher exists, but no runnable Java runtime is installed"
 [[ -f "$spec" ]] || fail 2 "missing spec: ${spec#"$repo_root/"}"
 if [[ ! -f "$jar" ]]; then
   note "SKIP: tla2tools.jar not found at ${jar#"$repo_root/"}."
@@ -149,7 +153,6 @@ run_tlc() {
     # bound rather than a defect.
     printf 'CHECK_DEADLOCK FALSE\n'
   } > "$cfg"
-  rm -rf "$artifacts/states-$label"
   local status=0
   ( cd "$artifacts" && timeout "$timeout_s" java -XX:+UseParallelGC "-Xmx$heap" \
       -cp "$jar" tlc2.TLC -workers "$workers" -config "$label.cfg" \
