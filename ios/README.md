@@ -13,4 +13,4 @@ and store metadata.
 - **ICLOUD_SETUP.md** — how to enable the iCloud Documents container the iCloud
   bridge writes into (Apple has no server-side iCloud write API, so backup is
   device-driven).
-- **ExportOptions.plist** — Xcode export options used by `ios-build-ipa.sh`.
+- **ExportOptions.plist** — export-options *template*. `scripts/release/ios-build-ipa.sh` renders the effective copy to `build/ios-export/ExportOptions.generated.plist` with `teamID` and, when a provisioning profile name is available, manual signing.

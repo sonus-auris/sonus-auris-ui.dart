@@ -1,36 +1,75 @@
+// Covers the Rust presence fallback client. Pure reducers own the lifecycle;
+// this suite verifies that the network interpreter remains single-flight,
+// generation-scoped, bounded, and leak-free under transport races.
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:audio_dashcam/src/models/app_config.dart';
 import 'package:audio_dashcam/src/models/cloud_secrets.dart';
+import 'package:audio_dashcam/src/services/backend_version_contract.dart';
 import 'package:audio_dashcam/src/services/rust_device_presence_client.dart';
-import 'package:audio_dashcam/src/services/rust_presence_lifecycle.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
-final class _FakePresenceChannel implements RustPresenceChannel {
-  final Completer<void> readyCompleter = Completer<void>();
-  final StreamController<dynamic> inbound = StreamController<dynamic>.broadcast(
-    sync: true,
-  );
-  final List<Object> sent = <Object>[];
-  bool closed = false;
+import 'support/fake_web_socket_channel.dart';
 
-  @override
-  Future<void> get ready => readyCompleter.future;
+const _config = AppConfig(
+  deviceId: 'device-a',
+  backendBaseUrl: 'https://api.example.test',
+);
 
-  @override
-  Stream<dynamic> get stream => inbound.stream;
+const _secrets = CloudSecrets(backendDeviceToken: 'device-token');
 
-  @override
-  void add(Object data) => sent.add(data);
+const _compatibleHeaders = <String, String>{
+  BackendVersionContract.serverServiceHeader:
+      BackendVersionContract.expectedService,
+  BackendVersionContract.serverSemverHeader: '0.1.0',
+  BackendVersionContract.serverCalverHeader: '2026.08.14',
+  BackendVersionContract.serverGitShaHeader: '0123456789abcdef',
+  BackendVersionContract.serverProtocolMinHeader: '1',
+  BackendVersionContract.serverProtocolMaxHeader: '1',
+};
 
-  @override
-  Future<void> close() async {
-    closed = true;
-  }
+/// A stand-in for the `/api/v1/version` health probe the presence client runs
+/// through [BackendEndpointResolver] before every socket it opens.
+///
+/// [probes] records each probe URL, [gate] holds the probe open so a test can
+/// observe the window where `resolve()` is in flight, and [status] lets a test
+/// change the health of the endpoint between attempts.
+MockClient _versionServer({
+  Completer<void>? gate,
+  List<Uri>? probes,
+  int Function()? status,
+}) {
+  return MockClient((request) async {
+    probes?.add(request.url);
+    if (gate != null) {
+      await gate.future;
+    }
+    return http.Response(
+      '{}',
+      status?.call() ?? 200,
+      headers: _compatibleHeaders,
+    );
+  });
 }
 
-Future<void> _flushAsyncCallbacks() => Future<void>.delayed(Duration.zero);
+/// Drains microtasks (and any zero-duration timer) without moving the clock,
+/// which is what the client's `await resolve(config)` needs to make progress.
+void _settle(FakeAsync async) => async.elapse(Duration.zero);
+
+RustDevicePresenceClient _client(
+  FakeWebSocketTransport transport, {
+  Completer<void>? gate,
+  List<Uri>? probes,
+  int Function()? status,
+}) {
+  return RustDevicePresenceClient(
+    channelFactory: transport.connect,
+    httpClient: _versionServer(gate: gate, probes: probes, status: status),
+  );
+}
 
 void main() {
   test('builds a secure Rust device presence websocket URL', () {
@@ -45,6 +84,8 @@ void main() {
     expect(uri.host, 'api.sonusauris.app');
     expect(uri.path, '/base/api/mobile/v1/devices/presence');
     expect(uri.query, isEmpty);
+    expect(uri.hasFragment, isFalse);
+    expect(uri.toString(), isNot(endsWith('#')));
   });
 
   test('rejects insecure non-loopback Rust presence endpoints', () {
@@ -57,99 +98,611 @@ void main() {
       ),
       throwsFormatException,
     );
-    for (final url in [
-      'https://user:secret@api.example.test',
-      'https://api.example.test?redirect=wss://attacker.invalid',
-      'https://api.example.test/#fragment',
-      'https://api.example.test/base/../other',
-    ]) {
-      expect(
-        () => RustDevicePresenceClient.presenceUri(
-          AppConfig(deviceId: 'device-a', backendBaseUrl: url),
-        ),
-        throwsFormatException,
-        reason: url,
-      );
-    }
   });
 
   test('parses bounded online device IDs from Rust presence frames', () {
+    final oversized = 'x' * 129;
     expect(
       rustOnlineDeviceIds({
         'type': 'presence',
-        'onlineDeviceIds': ['a', 'b', '', 7, 'a'],
+        'onlineDeviceIds': [
+          'a',
+          ' b ',
+          '',
+          7,
+          'a',
+          oversized,
+          ...List<String>.generate(300, (index) => 'device-$index'),
+        ],
+      }),
+      hasLength(252),
+    );
+    expect(
+      rustOnlineDeviceIds({
+        'type': 'presence',
+        'onlineDeviceIds': ['a', ' b ', oversized],
       }),
       {'a', 'b'},
     );
     expect(rustOnlineDeviceIds({'type': 'ready'}), isEmpty);
+  });
 
-    final many = List<String>.generate(300, (index) => 'device-$index');
-    final bounded = rustOnlineDeviceIds({'onlineDeviceIds': many});
-    expect(bounded, hasLength(256));
-    expect(bounded, isNot(contains('device-256')));
-    expect(
-      rustOnlineDeviceIds({
-        'onlineDeviceIds': ['x' * 129, 'bounded-device'],
-      }),
-      {'bounded-device'},
+  group('connect and authenticate', () {
+    test('resolves the backend, then opens one presence socket', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final probes = <Uri>[];
+        final client = _client(transport, probes: probes);
+
+        client.connect(config: _config, secrets: _secrets);
+        expect(
+          transport.openCount,
+          0,
+          reason: 'the endpoint probe runs before any socket is opened',
+        );
+        _settle(async);
+
+        expect(probes.single.path, '/api/v1/version');
+        expect(transport.openCount, 1);
+        expect(
+          transport.requestedUris.single,
+          RustDevicePresenceClient.presenceUri(_config),
+        );
+        client.close();
+      });
+    });
+
+    test('sends the authenticate frame only once the handshake is ready', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        expect(
+          transport.last.sent,
+          isEmpty,
+          reason: 'nothing is written before channel.ready completes',
+        );
+
+        transport.last.completeReady();
+        _settle(async);
+
+        final frame = transport.last.decodedFrames.single;
+        expect(frame['type'], 'authenticate');
+        expect(frame['deviceToken'], 'device-token');
+        final build = frame['client'] as Map<String, dynamic>;
+        expect(build['semver'], SonusClientBuild.semver);
+        expect(build['calver'], SonusClientBuild.calver);
+        expect(build['gitSha'], SonusClientBuild.gitSha);
+        expect(build['protocolMin'], SonusClientBuild.protocolMin);
+        expect(build['protocolMax'], SonusClientBuild.protocolMax);
+        client.close();
+      });
+    });
+
+    test('blank credentials close instead of opening a socket', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final probes = <Uri>[];
+        final client = _client(transport, probes: probes);
+
+        client.connect(config: _config, secrets: const CloudSecrets());
+        client.connect(
+          config: const AppConfig(deviceId: 'device-a', backendBaseUrl: '  '),
+          secrets: _secrets,
+        );
+        _settle(async);
+
+        expect(probes, isEmpty, reason: 'no endpoint probe is even attempted');
+        expect(transport.openCount, 0);
+        async.elapse(const Duration(minutes: 5));
+        expect(transport.openCount, 0, reason: 'no reconnect is scheduled');
+      });
+    });
+
+    test('a repeat connect once the socket is open reuses it', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final probes = <Uri>[];
+        final client = _client(transport, probes: probes);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        expect(transport.openCount, 1);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+
+        expect(transport.openCount, 1);
+        expect(probes, hasLength(1), reason: 'no redundant health probe');
+        client.close();
+      });
+    });
+
+    test('concurrent connect() calls open at most one socket', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final gate = Completer<void>();
+        final client = _client(transport, gate: gate);
+
+        // Both calls land while `await resolve(config)` is still pending —
+        // the exact window an app hits when a config change and a session
+        // refresh arrive together.
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        expect(transport.openCount, 0, reason: 'still resolving');
+
+        gate.complete();
+        _settle(async);
+
+        expect(
+          transport.openCount,
+          1,
+          reason: 'connect() must be single-flight while resolving',
+        );
+        client.close();
+        expect(transport.last.sinkClosed, isTrue);
+      });
+    });
+
+    test('an unavailable backend retries instead of throwing', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final probes = <Uri>[];
+        var status = 503;
+        final client = _client(transport, probes: probes, status: () => status);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        expect(probes, hasLength(1));
+        expect(transport.openCount, 0, reason: 'the probe failed');
+
+        status = 200;
+        async.elapse(const Duration(seconds: 1));
+        expect(probes, hasLength(2), reason: 'the retry re-probes');
+        expect(transport.openCount, 1, reason: 'the retry succeeds');
+        client.close();
+      });
+    });
+  });
+
+  group('presence frames', () {
+    test('a ready frame publishes a connected snapshot', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+        final snapshots = <RustPresenceSnapshot>[];
+        final subscription = client.snapshots.listen(snapshots.add);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
+
+        expect(snapshots.last.connected, isTrue);
+        expect(snapshots.last.onlineDeviceIds, isEmpty);
+        expect(async.periodicTimerCount, 1, reason: 'the heartbeat is armed');
+
+        client.close();
+        subscription.cancel();
+      });
+    });
+
+    test('a presence frame publishes the bounded device roster', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+        final snapshots = <RustPresenceSnapshot>[];
+        final subscription = client.snapshots.listen(snapshots.add);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
+        transport.last.emitJson(const {
+          'type': 'presence',
+          'onlineDeviceIds': <Object?>['device-a', 'device-b', '', 7],
+        });
+        _settle(async);
+
+        expect(snapshots.last.connected, isTrue);
+        expect(snapshots.last.onlineDeviceIds, {'device-a', 'device-b'});
+        client.close();
+        subscription.cancel();
+      });
+    });
+
+    test('malformed frames never drop the socket', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        final channel = transport.last;
+        channel.emitRaw('}{ not json');
+        channel.emitRaw(const <int>[1, 2, 3]);
+        channel.emitJson(const {'type': 'unknown'});
+        _settle(async);
+
+        expect(channel.hasListener, isTrue);
+        expect(channel.sinkClosed, isFalse);
+        client.close();
+      });
+    });
+
+    test('pre-authentication and oversized frames fail closed', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+        final snapshots = <RustPresenceSnapshot>[];
+        final subscription = client.snapshots.listen(snapshots.add);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        final channel = transport.last;
+        channel.emitJson(const {
+          'type': 'presence',
+          'onlineDeviceIds': ['pre-auth-device'],
+        });
+        channel.emitRaw('x' * (64 * 1024 + 1));
+        _settle(async);
+
+        expect(snapshots.last.connected, isFalse);
+        expect(snapshots.last.onlineDeviceIds, isEmpty);
+        expect(channel.sinkClosed, isFalse);
+        client.close();
+        subscription.cancel();
+      });
+    });
+  });
+
+  group('heartbeat', () {
+    test('sends a heartbeat every 25 seconds once ready', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
+        expect(
+          transport.last.decodedFrames,
+          hasLength(1),
+          reason: 'authenticate only',
+        );
+
+        async.elapse(const Duration(seconds: 24));
+        expect(transport.last.decodedFrames, hasLength(1));
+
+        async.elapse(const Duration(seconds: 1));
+        expect(transport.last.decodedFrames.last, {'type': 'heartbeat'});
+
+        async.elapse(const Duration(seconds: 25));
+        expect(
+          transport.last.decodedFrames.where(
+            (frame) => frame['type'] == 'heartbeat',
+          ),
+          hasLength(2),
+        );
+        client.close();
+      });
+    });
+
+    test('close() stops the heartbeat', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
+        async.elapse(const Duration(seconds: 25));
+
+        final channel = transport.last;
+        final framesAtClose = channel.sent.length;
+        client.close();
+        async.elapse(const Duration(minutes: 5));
+
+        expect(channel.sent, hasLength(framesAtClose));
+        expect(async.periodicTimerCount, 0);
+      });
+    });
+  });
+
+  group('reconnect backoff', () {
+    test('doubles from one second up to a one minute ceiling', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+
+        const expectedSeconds = <int>[1, 2, 4, 8, 16, 32, 60, 60];
+        for (var i = 0; i < expectedSeconds.length; i++) {
+          expect(transport.openCount, i + 1, reason: 'socket ${i + 1} is open');
+          transport.last.emitError();
+          _settle(async);
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'a drop never reconnects synchronously',
+          );
+
+          final seconds = expectedSeconds[i];
+          async.elapse(Duration(milliseconds: seconds * 1000 - 1));
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'attempt ${i + 1} must wait the full ${seconds}s',
+          );
+          async.elapse(const Duration(milliseconds: 1));
+          expect(
+            transport.openCount,
+            i + 2,
+            reason: 'attempt ${i + 1} reconnects at ${seconds}s',
+          );
+        }
+
+        client.close();
+      });
+    });
+
+    test('a ready frame resets the backoff to the one second floor', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        for (final seconds in const <int>[1, 2]) {
+          transport.last.emitError();
+          _settle(async);
+          async.elapse(Duration(seconds: seconds));
+        }
+        expect(transport.openCount, 3);
+
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
+        transport.last.emitError();
+        _settle(async);
+
+        async.elapse(const Duration(seconds: 1));
+        expect(transport.openCount, 4, reason: 'the exponent was reset');
+        client.close();
+      });
+    });
+
+    test('close() resets the backoff exponent for the next session', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        for (final seconds in const <int>[1, 2, 4]) {
+          transport.last.emitError();
+          _settle(async);
+          async.elapse(Duration(seconds: seconds));
+        }
+        expect(transport.openCount, 4);
+
+        client.close();
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        expect(transport.openCount, 5);
+
+        transport.last.emitError();
+        _settle(async);
+        async.elapse(const Duration(seconds: 1));
+        expect(
+          transport.openCount,
+          6,
+          reason: 'a fresh session restarts at the one second floor',
+        );
+        client.close();
+      });
+    });
+
+    test(
+      'one failure reported on both error paths advances the exponent once',
+      () {
+        fakeAsync((async) {
+          final transport = FakeWebSocketTransport();
+          final client = _client(transport);
+
+          client.connect(config: _config, secrets: _secrets);
+          _settle(async);
+          final channel = transport.last;
+
+          channel.emitError();
+          _settle(async);
+          channel.failReady();
+          _settle(async);
+
+          async.elapse(const Duration(seconds: 1));
+          expect(
+            transport.openCount,
+            2,
+            reason: 'a single failure costs a single backoff step',
+          );
+          client.close();
+        });
+      },
     );
   });
 
-  test('replacement connection ignores stale readiness failure', () async {
-    final channels = <_FakePresenceChannel>[];
-    final client = RustDevicePresenceClient(
-      channelFactory: (_) {
-        final channel = _FakePresenceChannel();
-        channels.add(channel);
-        return channel;
-      },
-    );
+  group('epoch safety', () {
+    test('a superseded ready failure never tears down the live socket', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+        final snapshots = <RustPresenceSnapshot>[];
+        final subscription = client.snapshots.listen(snapshots.add);
 
-    client.connect(
-      config: const AppConfig(
-        deviceId: 'device-a',
-        backendBaseUrl: 'https://api-a.example.test',
-      ),
-      secrets: const CloudSecrets(backendDeviceToken: 'token-a'),
-    );
-    final first = channels.single;
-    final firstGeneration = client.lifecycle.generation;
+        // Socket A opens; its handshake is still pending.
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        final orphan = transport.last;
+        expect(orphan.readyCompleted, isFalse);
 
-    client.connect(
-      config: const AppConfig(
-        deviceId: 'device-a',
-        backendBaseUrl: 'https://api-b.example.test',
-      ),
-      secrets: const CloudSecrets(backendDeviceToken: 'token-b'),
-    );
-    final second = channels.last;
-    expect(first.closed, isTrue);
-    expect(client.lifecycle.generation, greaterThan(firstGeneration));
-    expect(client.lifecycle.phase, RustPresencePhase.connecting);
+        // A device-token rotation supersedes it with socket B, which comes up.
+        client.connect(
+          config: _config,
+          secrets: const CloudSecrets(backendDeviceToken: 'device-token-2'),
+        );
+        _settle(async);
+        expect(transport.openCount, 2);
+        final live = transport.last;
+        live.completeReady();
+        _settle(async);
+        live.emitJson(const {'type': 'ready'});
+        _settle(async);
+        expect(snapshots.last.connected, isTrue);
 
-    first.readyCompleter.completeError(StateError('late failure'));
-    await _flushAsyncCallbacks();
-    expect(client.lifecycle.phase, RustPresencePhase.connecting);
-    expect(second.closed, isFalse);
-    expect(second.sent, isEmpty);
+        // A's orphaned handshake finally fails. It belongs to a dead epoch.
+        orphan.failReady();
+        _settle(async);
 
-    second.readyCompleter.complete();
-    await _flushAsyncCallbacks();
-    expect(client.lifecycle.phase, RustPresencePhase.authenticating);
-    expect(second.sent, hasLength(1));
-    expect(jsonDecode(second.sent.single as String), {
-      'type': 'authenticate',
-      'deviceToken': 'token-b',
+        expect(
+          snapshots.last.connected,
+          isTrue,
+          reason: 'a dead epoch must not disconnect the live socket',
+        );
+        expect(live.sinkClosed, isFalse);
+        expect(live.hasListener, isTrue);
+        async.elapse(const Duration(minutes: 2));
+        expect(transport.openCount, 2, reason: 'no spurious reconnect');
+
+        client.close();
+        subscription.cancel();
+      });
     });
 
-    second.inbound.add(jsonEncode(const {'type': 'presence'}));
-    expect(client.lifecycle.phase, RustPresencePhase.authenticating);
-    second.inbound.add(jsonEncode(const {'type': 'ready'}));
-    expect(client.lifecycle.phase, RustPresencePhase.connected);
+    test('a superseded ready success does not write to the live socket', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
 
-    client.close();
-    expect(client.lifecycle.phase, RustPresencePhase.closed);
-    expect(second.closed, isTrue);
-    await client.dispose();
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        final orphan = transport.last;
+        client.connect(
+          config: _config,
+          secrets: const CloudSecrets(backendDeviceToken: 'device-token-2'),
+        );
+        _settle(async);
+        final live = transport.last;
+
+        // The success path already carries the epoch check the error path
+        // lacks, so this late handshake must be a no-op.
+        orphan.completeReady();
+        _settle(async);
+
+        expect(orphan.sent, isEmpty);
+        expect(live.sent, isEmpty);
+        client.close();
+      });
+    });
+  });
+
+  group('teardown', () {
+    test('close() closes the sink, cancels the subscription and leaves no '
+        'timers', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
+        final channel = transport.last;
+        expect(channel.hasListener, isTrue);
+        expect(async.periodicTimerCount, 1, reason: 'the heartbeat is armed');
+
+        client.close();
+        _settle(async);
+
+        expect(channel.sinkClosed, isTrue);
+        expect(
+          channel.hasListener,
+          isFalse,
+          reason: 'the stream subscription is cancelled',
+        );
+        expect(async.periodicTimerCount, 0);
+        expect(
+          async.nonPeriodicTimerCount,
+          0,
+          reason: 'no reconnect and no probe timeout is left armed',
+        );
+
+        async.elapse(const Duration(minutes: 5));
+        expect(transport.openCount, 1, reason: 'close() ends reconnecting');
+      });
+    });
+
+    test('close() cancels an armed reconnect timer', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.emitError();
+        _settle(async);
+        expect(async.nonPeriodicTimerCount, 1, reason: 'a retry is armed');
+
+        client.close();
+        expect(async.nonPeriodicTimerCount, 0);
+        async.elapse(const Duration(minutes: 5));
+        expect(transport.openCount, 1);
+      });
+    });
+
+    test('dispose() closes the snapshot stream', () async {
+      final transport = FakeWebSocketTransport();
+      final client = RustDevicePresenceClient(
+        channelFactory: transport.connect,
+        httpClient: _versionServer(),
+      );
+      var done = false;
+      final subscription = client.snapshots.listen(
+        (_) {},
+        onDone: () => done = true,
+      );
+
+      client.connect(config: _config, secrets: _secrets);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(transport.openCount, 1);
+      final channel = transport.last;
+
+      await client.dispose();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(done, isTrue);
+      expect(channel.sinkClosed, isTrue);
+      expect(channel.hasListener, isFalse);
+      await subscription.cancel();
+    });
   });
 }

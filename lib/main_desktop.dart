@@ -328,11 +328,9 @@ class _SonusDesktopAppState extends State<SonusDesktopApp>
           if (snap.connectionState != ConnectionState.done) {
             return const _Loading();
           }
-          return ValueListenableBuilder<bool>(
-            valueListenable: _controller.onboardingComplete,
-            builder: (context, consented, _) => consented
-                ? _DesktopRoot(controller: _controller)
-                : _DesktopConsentGate(onAccept: _acceptDesktopConsent),
+          return _DesktopRoot(
+            controller: _controller,
+            onAcceptConsent: _acceptDesktopConsent,
           );
         },
       ),
@@ -347,9 +345,119 @@ class _Loading extends StatelessWidget {
       const Scaffold(body: Center(child: CircularProgressIndicator()));
 }
 
-class _DesktopRoot extends StatefulWidget {
-  const _DesktopRoot({required this.controller});
+class _DesktopAccountAccessGate extends StatefulWidget {
+  const _DesktopAccountAccessGate({required this.controller, required this.vm});
+
   final AppController controller;
+  final AppViewModel vm;
+
+  @override
+  State<_DesktopAccountAccessGate> createState() =>
+      _DesktopAccountAccessGateState();
+}
+
+class _DesktopAccountAccessGateState extends State<_DesktopAccountAccessGate> {
+  final _email = TextEditingController();
+  final _code = TextEditingController();
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _signOut() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.controller.signOutSupabase();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final vm = widget.vm;
+    return Scaffold(
+      key: const ValueKey('desktop-account-access-gate'),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Icon(Icons.graphic_eq, size: 50, color: _greenBright),
+                    const SizedBox(height: 12),
+                    Text(
+                      vm.hasFirstFactorSession
+                          ? 'Complete account security'
+                          : 'Sign in or create your account',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      vm.hasFirstFactorSession
+                          ? 'The desktop workspace stays locked until your verified second factor completes sign-in.'
+                          : 'Use one 6-digit email code to sign up or sign in. No password or email link is required.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 22),
+                    if (vm.hasFirstFactorSession) ...[
+                      SupabaseMfaGate(controller: widget.controller),
+                      const SizedBox(height: 10),
+                      TextButton.icon(
+                        onPressed: _busy ? null : _signOut,
+                        icon: const Icon(Icons.logout),
+                        label: const Text('Use a different account — sign out'),
+                      ),
+                    ] else
+                      SupabaseAuthForm(
+                        emailController: _email,
+                        codeController: _code,
+                        enabled: !_busy,
+                        onRequestCode: (email) => widget.controller
+                            .requestSupabaseEmailOtp(email: email),
+                        onSubmitCode: (email, code) => widget.controller
+                            .confirmSupabaseEmailOtp(email: email, code: code),
+                      ),
+                    if (vm.message != null) ...[
+                      const SizedBox(height: 12),
+                      Semantics(
+                        liveRegion: true,
+                        child: SelectableText(
+                          vm.message!,
+                          key: const ValueKey('desktop-account-access-message'),
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopRoot extends StatefulWidget {
+  const _DesktopRoot({required this.controller, required this.onAcceptConsent});
+
+  final AppController controller;
+  final Future<void> Function() onAcceptConsent;
 
   @override
   State<_DesktopRoot> createState() => _DesktopRootState();
@@ -368,51 +476,47 @@ class _DesktopRootState extends State<_DesktopRoot> {
         if (vm == null || vm.isInitializing) {
           return const _Loading();
         }
-        if (vm.hasFirstFactorSession && !vm.isSignedIn) {
-          return Scaffold(
-            body: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 460),
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: SupabaseMfaGate(controller: widget.controller),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+        if (!vm.isSignedIn) {
+          return _DesktopAccountAccessGate(
+            controller: widget.controller,
+            vm: vm,
           );
         }
-        return Scaffold(
-          body: Row(
-            children: [
-              _AccountRail(
-                expanded: _accountRailExpanded,
-                signedInEmail: vm.signedInEmail,
-                onToggle: () => setState(
-                  () => _accountRailExpanded = !_accountRailExpanded,
-                ),
-                onSettings: () => setState(() => _section = 2),
-                onInfo: _showInfo,
-                onAccount: () => _accountAction(vm),
+        return ValueListenableBuilder<bool>(
+          valueListenable: widget.controller.onboardingComplete,
+          builder: (context, consented, _) {
+            if (!consented) {
+              return _DesktopConsentGate(onAccept: widget.onAcceptConsent);
+            }
+            return Scaffold(
+              body: Row(
+                children: [
+                  _AccountRail(
+                    expanded: _accountRailExpanded,
+                    signedInEmail: vm.signedInEmail,
+                    onToggle: () => setState(
+                      () => _accountRailExpanded = !_accountRailExpanded,
+                    ),
+                    onSettings: () => setState(() => _section = 2),
+                    onInfo: _showInfo,
+                    onAccount: () => _accountAction(vm),
+                  ),
+                  const VerticalDivider(width: 1),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: _body(vm),
+                    ),
+                  ),
+                  const VerticalDivider(width: 1),
+                  _DesktopTabRail(
+                    selected: _section,
+                    onSelect: (i) => setState(() => _section = i),
+                  ),
+                ],
               ),
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(28),
-                  child: _body(vm),
-                ),
-              ),
-              const VerticalDivider(width: 1),
-              _DesktopTabRail(
-                selected: _section,
-                onSelect: (i) => setState(() => _section = i),
-              ),
-            ],
-          ),
+            );
+          },
         );
       },
     );

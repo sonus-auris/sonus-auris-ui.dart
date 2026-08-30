@@ -37,6 +37,9 @@ class CloudSecrets {
   /// ISO-8601 UTC expiry of [supabaseAccessToken]. Empty when unknown.
   final String supabaseAccessTokenExpiresAt;
 
+  /// Stable Supabase `session_id` and the time that full sign-in session began.
+  /// Access-token `iat` changes on each silent refresh, so it cannot measure the
+  /// 15-week reauthentication window by itself.
   final String supabaseSessionId;
   final String supabaseSessionStartedAt;
   final String supabaseReauthReminderCheckpoint;

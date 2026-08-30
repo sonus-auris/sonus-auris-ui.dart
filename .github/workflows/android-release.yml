@@ -8,7 +8,7 @@ on:
         type: string
         required: false
       build_number:
-        description: Monotonically increasing Play versionCode (blank uses this workflow run number)
+        description: Monotonically increasing Play versionCode (blank derives run_number*100+run_attempt)
         type: string
         required: false
       publish_to_play:
@@ -54,7 +54,13 @@ jobs:
       SONUS_SUPABASE_URL: ${{ secrets.SONUS_SUPABASE_URL }}
       SONUS_SUPABASE_ANON_KEY: ${{ secrets.SONUS_SUPABASE_ANON_KEY }}
       SONUS_BUILD_NAME: ${{ inputs.build_name }}
-      SONUS_BUILD_NUMBER: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
+      # Build number scheme: run_number * 100 + run_attempt. See
+      # docs/mobile-ci.md > "Build number scheme". github.run_number alone
+      # is NOT re-run safe: a re-run reuses it and Play rejects the duplicate
+      # versionCode. run_attempt increments per re-run, so the product is
+      # strictly increasing and stays above every bare run_number ever used.
+      SONUS_BUILD_NUMBER: ${{ inputs.build_number != '' && inputs.build_number || github.run_number * 100 + github.run_attempt }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
       KEYSTORE_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
       STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
@@ -88,6 +94,13 @@ jobs:
           fi
           [[ "$SONUS_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::build_number must be a positive integer"
+            exit 1
+          }
+          # run_number*100+run_attempt only stays monotonic while run_attempt
+          # fits the two reserved digits. 100 re-runs of one run never happens,
+          # but fail loudly rather than silently emit a colliding versionCode.
+          (( RUN_ATTEMPT <= 99 )) || {
+            echo "::error::run_attempt ${RUN_ATTEMPT} exceeds 99; pass an explicit build_number"
             exit 1
           }
 
@@ -128,7 +141,7 @@ jobs:
         run: >-
           python3 scripts/release/publish_google_play.py
           --dry-run
-          --package-name com.ores.audio_dashcam
+          --package-name com.ores.sonus_auris
           --aab build/app/outputs/bundle/release/app-release.aab
           --track '${{ inputs.play_track }}'
           --status '${{ inputs.play_status }}'
@@ -179,7 +192,7 @@ jobs:
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: >-
           python3 scripts/release/publish_google_play.py
-          --package-name com.ores.audio_dashcam
+          --package-name com.ores.sonus_auris
           --aab build/app/outputs/bundle/release/app-release.aab
           --track '${{ inputs.play_track }}'
           --status '${{ inputs.play_status }}'

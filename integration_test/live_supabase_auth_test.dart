@@ -40,10 +40,9 @@ void main() {
 
       await _pumpUntil(
         tester,
-        find.text('Welcome to Sonus Auris'),
+        find.byKey(const ValueKey('signed-out-auth-page')),
         timeout: const Duration(seconds: 90),
       );
-      await tester.tap(find.text('Continue'));
 
       final emailField = find.byKey(const ValueKey('supabase-email-field'));
       final requestCodeButton = find.byKey(
@@ -98,11 +97,11 @@ void main() {
 
       await _pumpUntil(
         tester,
-        find.byKey(const ValueKey('onboarding-signed-in-state')),
+        find.text('Welcome to Sonus Auris'),
         timeout: const Duration(seconds: 60),
       );
-      expect(find.text('Signed in'), findsOneWidget);
-      expect(find.textContaining(_uiEmail), findsOneWidget);
+      expect(find.byKey(const ValueKey('signed-out-auth-page')), findsNothing);
+      expect(find.byType(SettingsPage), findsNothing);
     },
     // This test is opt-in because it targets a real Supabase project. Supply
     // the email and freshly received OTP as dart-defines.

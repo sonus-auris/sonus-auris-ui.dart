@@ -161,7 +161,14 @@ printf 'target_fingerprint=%s\n' "$serial_fingerprint" > "$EVIDENCE_DIR/target.t
   echo "android_release=$(adb_ shell getprop ro.build.version.release | tr -d '\r')"
   echo "sdk=$(adb_ shell getprop ro.build.version.sdk | tr -d '\r')"
   echo "security_patch=$(adb_ shell getprop ro.build.version.security_patch | tr -d '\r')"
-  echo "transport=authorized-adb"
+  # A wireless (adb-over-TLS) target carries an IP:PORT serial; anything
+  # else reached this harness over USB. See
+  # scripts/device-lab/connect-wireless-android.sh.
+  if [[ "$SERIAL" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]]; then
+    echo "transport=adb-tls-wireless"
+  else
+    echo "transport=usb"
+  fi
 } > "$EVIDENCE_DIR/device.txt"
 
 if [[ ! -s "$APK" ]]; then

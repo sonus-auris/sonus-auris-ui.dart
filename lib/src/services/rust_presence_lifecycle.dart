@@ -183,7 +183,8 @@ final class RustPresenceLifecycle {
         );
       case RustPresenceInput.configure:
       case RustPresenceInput.close:
-        throw StateError('Global lifecycle inputs must be handled first.');
+        // Handled above. Keep the reducer total if this switch is rearranged.
+        return RustPresenceTransition(state: this);
     }
   }
 }

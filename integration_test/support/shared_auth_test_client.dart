@@ -108,7 +108,10 @@ final class SharedAuthTestClient extends SupabaseAuthClient {
         scheme: 'otpauth',
         host: 'totp',
         path: '$resolvedIssuer:$email',
-        queryParameters: {'secret': _totpSecret, 'issuer': resolvedIssuer},
+        queryParameters: {
+          'secret': _totpSecret,
+          'issuer': resolvedIssuer,
+        },
       ).toString(),
     );
   }

@@ -12,6 +12,7 @@ import '../models/recording_segment.dart';
 import '../models/storage_estimate.dart';
 import '../models/supabase_session.dart';
 import '../models/transfer_gate_status.dart';
+import '../models/voice_recognition_snapshot.dart';
 import '../retention/local_retention_policy.dart';
 import 'capture_lifecycle_machine.dart';
 
@@ -32,6 +33,7 @@ class AppViewModel {
     this.message,
     this.detections = const [],
     this.consentRequest,
+    this.voiceRecognition = const VoiceRecognitionSnapshot(),
   });
 
   final AppConfig config;
@@ -67,6 +69,9 @@ class AppViewModel {
   /// inside an active schedule window while idle. The Home view surfaces this as
   /// an explicit "Start recording? / Not now" consent banner.
   final ConsentRequest? consentRequest;
+
+  /// Latest short-lived, on-device speaker label for the live audio HUD.
+  final VoiceRecognitionSnapshot voiceRecognition;
 
   /// True when uploads are configured but currently held back by the battery /
   /// network gate (as opposed to simply having nothing to upload).

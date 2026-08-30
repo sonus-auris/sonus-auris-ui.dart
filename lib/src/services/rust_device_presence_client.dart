@@ -1,46 +1,24 @@
 // Secondary live presence channel backed by the Rust API server.
 //
 // Supabase Presence is primary. This channel provides an independent fallback
-// and refreshes the Rust server's durable device last_seen_at lease.
+// and refreshes the Rust server's durable device last_seen_at lease. The pure
+// RustPresenceLifecycle reducer is the sole owner of connection intent; this
+// class only interprets its effects at the network/timer boundary.
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:http/http.dart' as http;
+import 'package:rxdart/rxdart.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/app_config.dart';
 import '../models/cloud_secrets.dart';
+import 'backend_version_contract.dart';
 import 'rust_presence_lifecycle.dart';
 
-typedef RustPresenceWebSocketFactory = RustPresenceChannel Function(Uri uri);
+typedef RustPresenceWebSocketFactory = WebSocketChannel Function(Uri uri);
 
-abstract interface class RustPresenceChannel {
-  Future<void> get ready;
-  Stream<dynamic> get stream;
-  void add(Object data);
-  Future<void> close();
-}
-
-final class _WebSocketPresenceChannel implements RustPresenceChannel {
-  _WebSocketPresenceChannel(this._delegate);
-
-  final WebSocketChannel _delegate;
-
-  @override
-  Future<void> get ready => _delegate.ready;
-
-  @override
-  Stream<dynamic> get stream => _delegate.stream;
-
-  @override
-  void add(Object data) => _delegate.sink.add(data);
-
-  @override
-  Future<void> close() async {
-    await _delegate.sink.close();
-  }
-}
-
-class RustPresenceSnapshot {
+final class RustPresenceSnapshot {
   const RustPresenceSnapshot({
     this.connected = false,
     this.onlineDeviceIds = const <String>{},
@@ -50,60 +28,78 @@ class RustPresenceSnapshot {
   final Set<String> onlineDeviceIds;
 }
 
+bool sameRustPresence(RustPresenceSnapshot left, RustPresenceSnapshot right) =>
+    left.connected == right.connected &&
+    left.onlineDeviceIds.length == right.onlineDeviceIds.length &&
+    left.onlineDeviceIds.containsAll(right.onlineDeviceIds);
+
+RustPresenceSnapshot rustPresenceSnapshot({
+  required bool connected,
+  Set<String> onlineDeviceIds = const <String>{},
+}) => RustPresenceSnapshot(
+  connected: connected,
+  onlineDeviceIds: Set<String>.unmodifiable(onlineDeviceIds),
+);
+
 Set<String> rustOnlineDeviceIds(Object? payload) {
   if (payload is! Map || payload['onlineDeviceIds'] is! List) {
     return const <String>{};
   }
-  final result = <String>{};
-  for (final value in (payload['onlineDeviceIds'] as List).take(256)) {
-    if (value is! String) continue;
-    final id = value.trim();
-    if (id.isEmpty || id.length > 128) continue;
-    result.add(id);
-  }
-  return result;
+  return Set<String>.unmodifiable({
+    for (final value in (payload['onlineDeviceIds'] as List).take(256))
+      if (value is String &&
+          value.trim().isNotEmpty &&
+          value.trim().length <= 128)
+        value.trim(),
+  });
 }
 
-class RustDevicePresenceClient {
-  RustDevicePresenceClient({RustPresenceWebSocketFactory? channelFactory})
-    : _channelFactory =
-          channelFactory ??
-          ((uri) => _WebSocketPresenceChannel(WebSocketChannel.connect(uri)));
+final class RustDevicePresenceClient {
+  RustDevicePresenceClient({
+    RustPresenceWebSocketFactory? channelFactory,
+    http.Client? httpClient,
+  }) : _channelFactory = channelFactory ?? WebSocketChannel.connect,
+       _httpClient = httpClient ?? http.Client() {
+    _endpointResolver = BackendEndpointResolver(_httpClient);
+  }
 
   static const _heartbeatInterval = Duration(seconds: 25);
   static const _maxFrameCharacters = 64 * 1024;
 
   final RustPresenceWebSocketFactory _channelFactory;
-  final StreamController<RustPresenceSnapshot> _snapshots =
-      StreamController<RustPresenceSnapshot>.broadcast();
+  final http.Client _httpClient;
+  late final BackendEndpointResolver _endpointResolver;
+  final BehaviorSubject<RustPresenceSnapshot> _snapshots =
+      BehaviorSubject<RustPresenceSnapshot>.seeded(
+        const RustPresenceSnapshot(),
+      );
 
-  RustPresenceChannel? _channel;
+  WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
   AppConfig? _config;
   String _deviceToken = '';
+  Future<void>? _opening;
   RustPresenceLifecycle _lifecycle = const RustPresenceLifecycle();
 
-  Stream<RustPresenceSnapshot> get snapshots => _snapshots.stream;
+  Stream<RustPresenceSnapshot> get snapshots =>
+      _snapshots.distinct(sameRustPresence);
   RustPresenceLifecycle get lifecycle => _lifecycle;
 
-  static Uri presenceUri(AppConfig config) {
-    final rawBase = config.backendBaseUrl.trim();
-    final base = Uri.parse(rawBase);
-    final hasDotSegment = RegExp(
-      r'/(?:\.|%2e)(?:\.|%2e)?(?:/|$)',
-      caseSensitive: false,
-    ).hasMatch(rawBase);
+  static Uri presenceUri(AppConfig config) =>
+      _presenceUriForBase(BackendEndpointPolicy.configuredBase(config));
+
+  static Uri _presenceUriForBase(Uri base) {
     final loopback =
         base.host == 'localhost' ||
         base.host == '127.0.0.1' ||
-        base.host == '::1';
+        base.host == '::1' ||
+        base.host == '10.0.2.2';
     if (base.host.isEmpty ||
         base.userInfo.isNotEmpty ||
         base.hasQuery ||
         base.hasFragment ||
-        hasDotSegment ||
         (base.scheme != 'https' && !(loopback && base.scheme == 'http'))) {
       throw const FormatException(
         'Backend presence requires HTTPS except loopback development.',
@@ -120,7 +116,7 @@ class RustDevicePresenceClient {
         'presence',
       ],
       query: '',
-      fragment: '',
+      fragment: null,
     );
   }
 
@@ -139,6 +135,7 @@ class RustDevicePresenceClient {
         _lifecycle.phase == RustPresencePhase.idle ||
         _lifecycle.phase == RustPresencePhase.closed) {
       _dispatch(RustPresenceInput.configure);
+      _emit(const <String>{});
     }
   }
 
@@ -150,6 +147,7 @@ class RustDevicePresenceClient {
   Future<void> dispose() async {
     close();
     await _snapshots.close();
+    _httpClient.close();
   }
 
   void _dispatch(RustPresenceInput input, {int? eventGeneration}) {
@@ -168,7 +166,7 @@ class RustDevicePresenceClient {
       case RustPresenceEffect.closeTransport:
         _closeTransport();
       case RustPresenceEffect.openTransport:
-        _openTransport();
+        unawaited(_ensureOpenTransport());
       case RustPresenceEffect.sendAuthentication:
         _sendAuthentication();
       case RustPresenceEffect.startHeartbeat:
@@ -180,7 +178,17 @@ class RustDevicePresenceClient {
     }
   }
 
-  void _openTransport() {
+  Future<void> _ensureOpenTransport() {
+    final pending = _opening;
+    if (pending != null) return pending;
+    final started = _resolveAndOpenTransport();
+    _opening = started;
+    return started.whenComplete(() {
+      if (identical(_opening, started)) _opening = null;
+    });
+  }
+
+  Future<void> _resolveAndOpenTransport() async {
     final config = _config;
     if (_lifecycle.phase != RustPresencePhase.connecting ||
         config == null ||
@@ -191,7 +199,15 @@ class RustDevicePresenceClient {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     try {
-      final channel = _channelFactory(presenceUri(config));
+      final base = await _endpointResolver.resolve(config);
+      if (_lifecycle.phase != RustPresencePhase.connecting ||
+          generation != _lifecycle.generation ||
+          config != _config ||
+          _deviceToken.isEmpty ||
+          _channel != null) {
+        return;
+      }
+      final channel = _channelFactory(_presenceUriForBase(base));
       _channel = channel;
       _subscription = channel.stream.listen(
         (raw) => _handleMessage(generation, channel, raw),
@@ -210,6 +226,7 @@ class RustDevicePresenceClient {
       );
     } catch (_) {
       _dispatch(RustPresenceInput.transportFailed, eventGeneration: generation);
+      _emit(const <String>{});
     }
   }
 
@@ -221,19 +238,25 @@ class RustDevicePresenceClient {
       return;
     }
     try {
-      channel.add(
-        jsonEncode({'type': 'authenticate', 'deviceToken': _deviceToken}),
+      channel.sink.add(
+        jsonEncode({
+          'type': 'authenticate',
+          'deviceToken': _deviceToken,
+          'client': {
+            'semver': SonusClientBuild.semver,
+            'calver': SonusClientBuild.calver,
+            'gitSha': SonusClientBuild.gitSha,
+            'protocolMin': SonusClientBuild.protocolMin,
+            'protocolMax': SonusClientBuild.protocolMax,
+          },
+        }),
       );
     } catch (_) {
       _handleTransportFailure(generation, channel);
     }
   }
 
-  void _handleMessage(
-    int generation,
-    RustPresenceChannel channel,
-    dynamic raw,
-  ) {
+  void _handleMessage(int generation, WebSocketChannel channel, dynamic raw) {
     if (!_owns(generation, channel) ||
         raw is! String ||
         raw.length > _maxFrameCharacters) {
@@ -274,7 +297,7 @@ class RustDevicePresenceClient {
     final generation = _lifecycle.generation;
     if (channel == null || !_owns(generation, channel)) return;
     try {
-      channel.add(jsonEncode(const {'type': 'heartbeat'}));
+      channel.sink.add(jsonEncode(const {'type': 'heartbeat'}));
     } catch (_) {
       _handleTransportFailure(generation, channel);
     }
@@ -283,17 +306,17 @@ class RustDevicePresenceClient {
   void _emit(Set<String> onlineDeviceIds) {
     if (_snapshots.isClosed) return;
     _snapshots.add(
-      RustPresenceSnapshot(
+      rustPresenceSnapshot(
         connected: _lifecycle.acceptsPresence,
-        onlineDeviceIds: Set<String>.unmodifiable(onlineDeviceIds),
+        onlineDeviceIds: onlineDeviceIds,
       ),
     );
   }
 
-  bool _owns(int generation, RustPresenceChannel channel) =>
+  bool _owns(int generation, WebSocketChannel channel) =>
       generation == _lifecycle.generation && identical(_channel, channel);
 
-  void _handleTransportFailure(int generation, RustPresenceChannel channel) {
+  void _handleTransportFailure(int generation, WebSocketChannel channel) {
     if (!_owns(generation, channel)) return;
     _dispatch(RustPresenceInput.transportFailed, eventGeneration: generation);
     _emit(const <String>{});
@@ -313,6 +336,7 @@ class RustDevicePresenceClient {
   }
 
   void _closeTransport() {
+    _opening = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _reconnectTimer?.cancel();
@@ -325,7 +349,7 @@ class RustDevicePresenceClient {
       unawaited(subscription.cancel());
     }
     if (channel != null) {
-      unawaited(channel.close());
+      unawaited(channel.sink.close());
     }
   }
 }

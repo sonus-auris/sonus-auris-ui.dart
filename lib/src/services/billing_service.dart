@@ -23,6 +23,7 @@ import 'package:in_app_purchase/in_app_purchase.dart';
 import '../models/app_config.dart';
 import '../models/cloud_secrets.dart';
 import '../platform/runtime_platform.dart';
+import 'backend_version_contract.dart';
 
 /// Store product id for the Sonus Auris Plus auto-renewing subscription. Must
 /// exist (with this exact id) in both App Store Connect and Play Console.
@@ -112,15 +113,25 @@ class BillingService {
     this.requestTimeout = const Duration(seconds: 20),
     bool? platformSupportsStoreBilling,
     String? platformName,
+    bool? enforceVersionContract,
   }) : _injectedGateway = gateway,
-       _httpClient = httpClient ?? http.Client(),
        platformName = platformName ?? _detectPlatformName(),
        platformSupportsStoreBilling =
            platformSupportsStoreBilling ??
-           (RuntimePlatform.isAndroid || RuntimePlatform.isIOS);
+           (RuntimePlatform.isAndroid || RuntimePlatform.isIOS) {
+    final rawClient = httpClient ?? http.Client();
+    _enforceVersionContract = enforceVersionContract ?? httpClient == null;
+    _httpClient = BackendContractHttpClient(
+      rawClient,
+      enforce: _enforceVersionContract,
+    );
+    _endpointResolver = BackendEndpointResolver(rawClient);
+  }
 
   final StorePurchaseGateway? _injectedGateway;
-  final http.Client _httpClient;
+  late final http.Client _httpClient;
+  late final BackendEndpointResolver _endpointResolver;
+  late final bool _enforceVersionContract;
   final Duration requestTimeout;
 
   /// `android` / `ios` / other `RuntimePlatform.operatingSystem` values.
@@ -369,7 +380,7 @@ class BillingService {
     }
     final Uri uri;
     try {
-      uri = _backendUri(config, path);
+      uri = await _backendUri(config, path);
     } on FormatException catch (error) {
       return (status: BillingVerificationStatus.failed, error: error.message);
     }
@@ -414,27 +425,11 @@ class BillingService {
     }
   }
 
-  Uri _backendUri(AppConfig config, String path) {
-    final base = Uri.parse(config.backendBaseUrl.trim());
-    if (base.host.trim().isEmpty) {
-      throw const FormatException('Backend URL must include a host.');
-    }
-    if (base.scheme != 'https' &&
-        base.host != 'localhost' &&
-        base.host != '127.0.0.1') {
-      throw const FormatException(
-        'Backend URL must use HTTPS except localhost development.',
-      );
-    }
-    final baseSegments = base.pathSegments.where((part) => part.isNotEmpty);
-    return base.replace(
-      pathSegments: [
-        ...baseSegments,
-        ...path.split('/').where((part) => part.isNotEmpty),
-      ],
-      query: '',
-      fragment: '',
-    );
+  Future<Uri> _backendUri(AppConfig config, String path) async {
+    final base = _enforceVersionContract
+        ? await _endpointResolver.resolve(config)
+        : BackendEndpointPolicy.configuredBase(config);
+    return BackendEndpointPolicy.appendPath(base, path);
   }
 
   void _log(String message, {bool isError = false}) {
