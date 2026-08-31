@@ -20,14 +20,14 @@ main-branch change or a manual dispatch to control native-runner cost.
 
 The web console is hosted by `dd-sonus-auris-console` in
 `~/codes/ores/k8s-cluster/remote/argocd/dd-next-runtime`. Its Deployment pins an
-exact `sonus-auris-flutter.dart` commit SHA, builds `apps/console` with the
+exact `sonus-auris-flutter` commit SHA, builds `apps/console` with the
 pinned Flutter image in an init container, and serves the immutable result from
 an unprivileged, read-only nginx container. The cluster gateway exposes it at
 `/sonus-console/`.
 
 Promotion is intentionally declarative:
 
-1. Merge and push a green `sonus-auris-flutter.dart` commit.
+1. Merge and push a green `sonus-auris-flutter` commit.
 2. Update `SONUS_AURIS_CONSOLE_GIT_REF` and the revision annotation in the Argo
    Deployment to that exact commit.
 3. Review and push the `k8s-cluster` change on `dev`.

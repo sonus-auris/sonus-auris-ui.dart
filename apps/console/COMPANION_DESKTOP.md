@@ -5,8 +5,8 @@ This directory is the **live Flutter web/native device console** for Sonus Auris
 ## Canonical product pair
 
 - Rust: [`sonus-auris/sonus-auris-desktop.rs`](https://github.com/sonus-auris/sonus-auris-desktop.rs) — **live** pure-Rust desktop recorder/viewer.
-- Flutter: [`sonus-auris/sonus-auris-flutter.dart`](https://github.com/sonus-auris/sonus-auris-flutter.dart) — **live** canonical Flutter mobile/desktop product application.
-- Console: `apps/console` in `sonus-auris-flutter.dart` — **live**; this directory.
+- Flutter: [`sonus-auris/sonus-auris-flutter`](https://github.com/sonus-auris/sonus-auris-flutter) — **live** canonical Flutter mobile/desktop product application.
+- Console: `apps/console` in `sonus-auris-flutter` — **live**; this directory.
 
 ## Feature-delivery contract
 

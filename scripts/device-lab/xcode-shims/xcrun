@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+# Xcode does not reliably forward DEVELOPER_DIR into nested Flutter native-
+# asset hooks. Preserve the caller-selected Xcode under a distinct variable so
+# packages that invoke `xcrun` resolve SDKs from the same toolchain as the
+# surrounding build.
+if [ -n "${SONUS_XCODE_DEVELOPER_DIR:-}" ]; then
+  export DEVELOPER_DIR="$SONUS_XCODE_DEVELOPER_DIR"
+elif [ -z "${DEVELOPER_DIR:-}" ]; then
+  saved_ifs=$IFS
+  IFS=:
+  for search_path in $PATH; do
+    case "$search_path" in
+      */Contents/Developer/Toolchains/*)
+        export DEVELOPER_DIR="${search_path%%/Toolchains/*}"
+        break
+        ;;
+    esac
+  done
+  IFS=$saved_ifs
+fi
+
+exec /usr/bin/xcrun "$@"

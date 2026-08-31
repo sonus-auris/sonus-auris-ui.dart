@@ -1,5 +1,5 @@
 [help]
-url = "https://github.com/sonus-auris/sonus-auris-flutter.dart"
+url = "https://github.com/sonus-auris/sonus-auris-flutter"
 columns = ["options", "env", "type", "description"]
 
 [parse]

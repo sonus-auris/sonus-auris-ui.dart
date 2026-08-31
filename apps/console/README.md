@@ -3,7 +3,7 @@
 Flutter console for viewing and controlling Sonus Auris devices. It targets the
 web and native Linux, macOS, and Windows desktops. It was consolidated from
 `sonus-auris-web-desktop.dart` and now lives alongside the recorder in the
-canonical `sonus-auris-flutter.dart` repository.
+canonical `sonus-auris-flutter` repository.
 
 The console calls `api.sonusauris.app` using the signed-in user's identity. It
 must never receive database credentials, provider secrets, internal-worker

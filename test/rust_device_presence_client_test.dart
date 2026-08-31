@@ -198,6 +198,7 @@ void main() {
       expect(client.lifecycle.phase, RustPresencePhase.closed);
       expect(async.pendingTimers, isEmpty);
     });
+  });
 
   test('connection snapshots are explicit values, not a stored flag', () {
     expect(rustPresenceSnapshot(connected: true).connected, isTrue);
@@ -223,5 +224,4 @@ void main() {
       isTrue,
     );
   });
-
 }

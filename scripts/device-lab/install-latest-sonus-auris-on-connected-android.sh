@@ -19,12 +19,12 @@
 # default is a freshly reset clone of canonical sonus-auris.infra/main.
 set -euo pipefail
 
-APP_SLUG="sonus-auris/sonus-auris-flutter.dart"
+APP_SLUG="sonus-auris/sonus-auris-flutter"
 INFRA_SLUG="sonus-auris/sonus-auris.infra"
 PACKAGE_ID="com.ores.sonus_auris"
 BRANCH="${SONUS_BRANCH:-main}"
 CACHE_ROOT="${SONUS_INSTALL_CACHE:-$HOME/Library/Caches/sonus-auris-installer}"
-APP_REPO="$CACHE_ROOT/sonus-auris-flutter.dart"
+APP_REPO="$CACHE_ROOT/sonus-auris-flutter"
 INFRA_REPO="${SONUS_INFRA_DIR:-}"
 ENV_NAME="${SONUS_ENV:-}"
 ASKPASS=""

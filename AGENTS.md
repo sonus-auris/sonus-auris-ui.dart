@@ -1,4 +1,4 @@
-# Agent guidelines — sonus-auris-flutter.dart
+# Agent guidelines — sonus-auris-flutter
 
 Dart/Flutter client — always-on rolling-window audio recorder (a dashcam for audio).
 

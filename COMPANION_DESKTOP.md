@@ -4,7 +4,7 @@ This repository is the **live Flutter product implementation** for Sonus Auris a
 
 ## Canonical pair
 
-- Flutter: [`sonus-auris/sonus-auris-flutter.dart`](https://github.com/sonus-auris/sonus-auris-flutter.dart) — **live**; this repository.
+- Flutter: [`sonus-auris/sonus-auris-flutter`](https://github.com/sonus-auris/sonus-auris-flutter) — **live**; this repository.
 - Rust: [`sonus-auris/sonus-auris-desktop.rs`](https://github.com/sonus-auris/sonus-auris-desktop.rs) — **live**; the canonical pure-Rust desktop recorder and viewer implementation.
 
 The additional Flutter device console is consolidated into this repository at

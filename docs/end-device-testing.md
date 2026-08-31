@@ -86,7 +86,7 @@ distribution signing used by the protected release workflow.
 
 ## Run the complete Mac device lab
 
-From `sonus-auris-flutter.dart`:
+From `sonus-auris-flutter`:
 
 ```bash
 SONUS_RUN_IOS_DEVICE=1 \

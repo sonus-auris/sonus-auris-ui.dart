@@ -33,6 +33,7 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/_apalache-out/
 /zed_modules/
 /.zed/
 

@@ -11,6 +11,14 @@ EVIDENCE_DIR="${SONUS_DEVICE_LAB_DIR:-$ROOT/build/device-lab/ios-simulator-$STAM
 CAPTURE_SCREENSHOT="${SONUS_CAPTURE_SCREENSHOT:-0}"
 CURRENT_PID=""
 
+# Xcode build phases can drop DEVELOPER_DIR before Flutter native-asset hooks
+# invoke xcrun. Retain an explicit caller selection and route nested xcrun
+# calls through a small shim so simulator SDK lookup stays on one toolchain.
+if [[ -n "${DEVELOPER_DIR:-}" ]]; then
+  export SONUS_XCODE_DEVELOPER_DIR="$DEVELOPER_DIR"
+  export PATH="$ROOT/scripts/device-lab/xcode-shims:$PATH"
+fi
+
 need() {
   command -v "$1" >/dev/null 2>&1 || {
     echo "Required command is missing: $1" >&2

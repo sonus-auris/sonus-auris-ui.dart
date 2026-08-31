@@ -16,6 +16,10 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # The console is an independent Flutter package with its own package
+    # configuration and analyzer pass. Root analysis must remain valid before
+    # `flutter pub get` has been run in that nested package.
+    - apps/console/**
     # Downloaded zed-pkg packages are analyzed in their source repositories;
     # keep app analysis scoped to source owned by this repository.
     - zed_modules/**
