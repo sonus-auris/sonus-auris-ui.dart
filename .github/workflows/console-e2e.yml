@@ -37,6 +37,10 @@ jobs:
           channel: stable
           flutter-version: 3.44.2
           cache: true
+
+      - name: Restore frozen zed-pkg dependencies
+        run: bash scripts/ci/restore-zed-modules.sh
+
       - run: flutter pub get
         working-directory: apps/console
       - name: Build the web bundle the smokes serve
