@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Restore the exact zed-pkg dependency graph before Dart/Flutter resolution.
 #
-# This script deliberately downloads one pinned zed-cli release, verifies the
-# published archive against a repository-reviewed SHA-256 digest, validates the
-# committed manifest/lock pair offline, and then performs a frozen install.
-# It never changes .zpkg.toml or .zpkg.lock and never uses a mutable installer.
+# Downloads one pinned zed-cli release, verifies its repository-reviewed
+# SHA-256 digest, validates the committed manifest/lock pair offline, and then
+# performs a frozen install. It never rewrites .zpkg.toml or .zpkg.lock.
 set -euo pipefail
 
 readonly ZED_VERSION="v0.2.3"
 readonly OS_NAME="$(uname -s)"
 readonly ARCH_NAME="$(uname -m)"
 
+archive_kind="tar.gz"
+zed_executable="zed"
 case "${OS_NAME}:${ARCH_NAME}" in
   Linux:x86_64|Linux:amd64)
     target="x86_64-unknown-linux-musl"
@@ -28,17 +29,37 @@ case "${OS_NAME}:${ARCH_NAME}" in
     target="aarch64-apple-darwin"
     expected_sha256="46052288d8a5ca178e7f942aeb03197022416ce13c3ac4ebd0fea66963977e62"
     ;;
+  MINGW*:x86_64|MSYS*:x86_64|CYGWIN*:x86_64)
+    target="x86_64-pc-windows-msvc"
+    archive_kind="zip"
+    zed_executable="zed.exe"
+    expected_sha256="889da2b47d8109dc6c7bc7ba7233d696356679b9fa928926636c4cb7cf243981"
+    ;;
   *)
     printf 'error: unsupported zed-pkg CI platform: %s %s\n' "$OS_NAME" "$ARCH_NAME" >&2
     exit 2
     ;;
 esac
 
-readonly asset="zed-${target}.tar.gz"
+if [[ "$archive_kind" == "zip" ]]; then
+  asset="zed-${target}.zip"
+else
+  asset="zed-${target}.tar.gz"
+fi
+
+temp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+if [[ "$OS_NAME" == MINGW* || "$OS_NAME" == MSYS* || "$OS_NAME" == CYGWIN* ]]; then
+  command -v cygpath >/dev/null 2>&1 || {
+    printf 'error: cygpath is required for the Windows Git Bash restore\n' >&2
+    exit 2
+  }
+  temp_root="$(cygpath -u "$temp_root")"
+fi
+
 readonly download_url="https://github.com/zed-pkg/zed-cli/releases/download/${ZED_VERSION}/${asset}"
-readonly work_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sonus-auris-zed-${ZED_VERSION#v}-${target}"
+readonly work_root="${temp_root}/sonus-auris-zed-${ZED_VERSION#v}-${target}"
 readonly archive_path="${work_root}/${asset}"
-readonly zed_bin="${work_root}/zed"
+readonly zed_bin="${work_root}/${zed_executable}"
 
 mkdir -p "$work_root"
 curl --fail --location --silent --show-error \
@@ -50,13 +71,21 @@ if command -v sha256sum >/dev/null 2>&1; then
   printf '%s  %s\n' "$expected_sha256" "$archive_path" | sha256sum --check --status
 else
   actual_sha256="$(shasum -a 256 "$archive_path" | awk '{print $1}')"
-  if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+  [[ "$actual_sha256" == "$expected_sha256" ]] || {
     printf 'error: zed-cli archive checksum mismatch for %s\n' "$asset" >&2
     exit 3
-  fi
+  }
 fi
 
-tar -xzf "$archive_path" -C "$work_root"
+if [[ "$archive_kind" == "zip" ]]; then
+  command -v unzip >/dev/null 2>&1 || {
+    printf 'error: unzip is required to extract %s\n' "$asset" >&2
+    exit 2
+  }
+  unzip -q -o "$archive_path" -d "$work_root"
+else
+  tar -xzf "$archive_path" -C "$work_root"
+fi
 [[ -x "$zed_bin" ]] || chmod 0755 "$zed_bin"
 "$zed_bin" --version
 "$zed_bin" validate --require-lock
