@@ -68,18 +68,22 @@ readonly zed_bin="${work_root}/${zed_executable}"
 mkdir -p "$work_root"
 curl --fail --location --silent --show-error \
   --proto '=https' --tlsv1.2 \
+  --retry 4 --retry-all-errors --retry-delay 2 \
   --output "$archive_path" \
   "$download_url"
 
 if command -v sha256sum >/dev/null 2>&1; then
-  printf '%s  %s\n' "$expected_sha256" "$archive_path" | sha256sum --check --status
-else
+  actual_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
   actual_sha256="$(shasum -a 256 "$archive_path" | awk '{print $1}')"
-  [[ "$actual_sha256" == "$expected_sha256" ]] || {
-    printf 'error: zed-cli archive checksum mismatch for %s\n' "$asset" >&2
-    exit 3
-  }
+else
+  printf 'error: no SHA-256 utility is available\n' >&2
+  exit 2
 fi
+[[ "$actual_sha256" == "$expected_sha256" ]] || {
+  printf 'error: zed-cli archive checksum mismatch for %s\n' "$asset" >&2
+  exit 3
+}
 
 if [[ "$archive_kind" == "zip" ]]; then
   command -v unzip >/dev/null 2>&1 || {
@@ -93,7 +97,27 @@ fi
 [[ -x "$zed_bin" ]] || chmod 0755 "$zed_bin"
 "$zed_bin" --version
 "$zed_bin" validate --require-lock
-"$zed_bin" install --frozen
+
+# Registry gateways may briefly return 5xx responses when many matrix jobs
+# begin together. Keep the install frozen and bounded, but retry transient
+# failures with increasing delay and small per-process jitter.
+install_succeeded=false
+for attempt in 1 2 3 4 5; do
+  if "$zed_bin" install --frozen; then
+    install_succeeded=true
+    break
+  fi
+  if [[ "$attempt" -lt 5 ]]; then
+    delay_seconds=$((attempt * 5 + RANDOM % 5))
+    printf 'zed frozen install attempt %d failed; retrying in %d seconds\n' \
+      "$attempt" "$delay_seconds" >&2
+    sleep "$delay_seconds"
+  fi
+done
+[[ "$install_succeeded" == "true" ]] || {
+  printf 'error: zed frozen install failed after 5 bounded attempts\n' >&2
+  exit 5
+}
 
 readonly dependency_root="zed_modules/oresoftware/next-loggers-dart"
 [[ -f "${dependency_root}/pubspec.yaml" ]] || {
