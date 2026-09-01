@@ -1,0 +1,94 @@
+name: iOS Simulator smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ios-simulator-smoke.yml'
+      - 'lib/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'scripts/device-lab/ios-simulator-smoke.sh'
+      - 'scripts/device-lab/xcode-shims/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios-simulator-smoke.yml'
+      - 'lib/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'scripts/device-lab/ios-simulator-smoke.sh'
+      - 'scripts/device-lab/xcode-shims/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator-smoke:
+    name: Build, install, cold-relaunch, and update in place
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      SONUS_DEVICE_LAB_DIR: ${{ runner.temp }}/sonus-ios-simulator-evidence
+      SONUS_CAPTURE_SCREENSHOT: '0'
+
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode and inventory available simulators
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer_dir="$(xcode-select -p)"
+          printf 'DEVELOPER_DIR=%s\n' "$developer_dir" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available
+
+      - name: Install pinned Flutter toolchain
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Record Flutter toolchain
+        shell: bash
+        run: flutter --version
+
+      - name: Run non-destructive iOS Simulator smoke
+        shell: bash
+        run: bash scripts/device-lab/ios-simulator-smoke.sh
+
+      - name: Summarize redacted evidence and clean up simulator
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '## iOS Simulator smoke evidence'
+            echo
+            echo '- destructive simulator erase: disabled'
+            echo '- app-data clearing: disabled'
+            echo '- publication/signing mutation: disabled'
+            echo '- evidence path: runner-temporary and redacted by the harness'
+            for file in device.txt result.txt data-container-preservation.txt; do
+              candidate="$SONUS_DEVICE_LAB_DIR/$file"
+              if [[ -f "$candidate" ]]; then
+                echo
+                echo "### $file"
+                echo '```text'
+                cat "$candidate"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          xcrun simctl shutdown all >/dev/null 2>&1 || true
