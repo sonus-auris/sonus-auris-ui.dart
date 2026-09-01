@@ -9,6 +9,9 @@ on:
       - 'packages/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
+      - '.zpkg.toml'
+      - '.zpkg.lock'
+      - 'scripts/ci/restore-zed-modules.sh'
       - 'scripts/device-lab/**'
       - 'docs/end-device-testing.md'
       - 'docs/mobile-ci.md'
@@ -22,6 +25,9 @@ on:
       - 'packages/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
+      - '.zpkg.toml'
+      - '.zpkg.lock'
+      - 'scripts/ci/restore-zed-modules.sh'
       - 'scripts/device-lab/**'
       - 'docs/end-device-testing.md'
       - 'docs/mobile-ci.md'
@@ -48,7 +54,7 @@ jobs:
       - name: Validate Bash, Python, and evidence-policy contracts
         run: |
           set -euo pipefail
-          bash -n scripts/device-lab/*.sh
+          bash -n scripts/ci/restore-zed-modules.sh scripts/device-lab/*.sh
           python3 -m py_compile scripts/device-lab/evidence-policy.py
           python3 scripts/device-lab/evidence-policy.py --self-test
           grep -Fq '"uuid"' scripts/device-lab/evidence-policy.py
@@ -141,6 +147,9 @@ jobs:
           flutter --version
           xcodebuild -version
           xcrun simctl list runtimes
+
+      - name: Restore frozen zed-pkg dependencies
+        run: bash scripts/ci/restore-zed-modules.sh
 
       - name: Validate device-lab Dart formatting
         run: |
