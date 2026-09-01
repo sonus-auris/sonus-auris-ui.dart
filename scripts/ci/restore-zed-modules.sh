@@ -6,6 +6,10 @@
 # performs a frozen install. It never rewrites .zpkg.toml or .zpkg.lock.
 set -euo pipefail
 
+readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+readonly REPOSITORY_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
+cd "$REPOSITORY_ROOT"
+
 readonly ZED_VERSION="v0.2.3"
 readonly OS_NAME="$(uname -s)"
 readonly ARCH_NAME="$(uname -m)"
