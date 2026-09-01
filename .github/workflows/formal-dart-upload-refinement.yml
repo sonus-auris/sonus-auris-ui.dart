@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/formal-dart-upload-refinement.yml'
+      - '.zpkg.toml'
+      - '.zpkg.lock'
+      - 'scripts/ci/restore-zed-modules.sh'
       - 'formal/fm.toml'
       - 'formal/segment_lifecycle.qnt'
       - 'formal/segment_lifecycle_test.qnt'
@@ -14,6 +17,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/formal-dart-upload-refinement.yml'
+      - '.zpkg.toml'
+      - '.zpkg.lock'
+      - 'scripts/ci/restore-zed-modules.sh'
       - 'formal/fm.toml'
       - 'formal/segment_lifecycle.qnt'
       - 'formal/segment_lifecycle_test.qnt'
@@ -47,6 +53,9 @@ jobs:
           channel: stable
           flutter-version: 3.44.3
           cache: true
+
+      - name: Restore frozen zed-pkg dependencies
+        run: bash scripts/ci/restore-zed-modules.sh
 
       - name: Resolve locked application dependencies
         run: flutter pub get
