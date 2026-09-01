@@ -55,6 +55,9 @@ jobs:
           flutter --version
           xcodebuild -version
 
+      - name: Restore frozen zed-pkg dependencies
+        run: bash scripts/ci/restore-zed-modules.sh
+
       - run: flutter pub get
 
       - name: Resolve CocoaPods
@@ -95,6 +98,9 @@ jobs:
           channel: stable
           flutter-version: 3.44.2
           cache: true
+
+      - name: Restore frozen zed-pkg dependencies
+        run: bash scripts/ci/restore-zed-modules.sh
 
       - name: Require release configuration and signing material
         env:
