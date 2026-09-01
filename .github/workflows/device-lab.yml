@@ -172,7 +172,13 @@ jobs:
         if: always()
         env:
           SONUS_DEVICE_LAB_DIR: ${{ runner.temp }}/sonus-ios-simulator-evidence
-        run: python3 scripts/device-lab/evidence-policy.py --redact "$SONUS_DEVICE_LAB_DIR"
+        run: |
+          set -euo pipefail
+          if [[ -d "$SONUS_DEVICE_LAB_DIR" ]]; then
+            python3 scripts/device-lab/evidence-policy.py --redact "$SONUS_DEVICE_LAB_DIR"
+          else
+            echo 'Simulator smoke did not create an evidence directory; no evidence was uploaded.'
+          fi
 
       - name: Upload sanitized simulator evidence
         if: ${{ always() && steps.evidence_policy.outcome == 'success' }}
