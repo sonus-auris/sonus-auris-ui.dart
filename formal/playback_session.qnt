@@ -16,16 +16,32 @@
 // generation for exactly that reason (:410-412), which is the same shape as
 // the epoch guard modelled in realtime_connection.qnt.
 //
-// VERIFICATION STATUS: this model has never been typechecked, run, tested or
-// verified. It was written without a working `quint` installation, from the
-// syntax exercised by segment_lifecycle.qnt, realtime_connection.qnt and
-// capture_resume.qnt alone -- no list or map operations are used, because no
-// model in this repository exercises them. Every claim below is INTENDED
-// behaviour until the commands in formal/ASYNC_MODELS.md have been run green.
-// The refutation depths quoted beside each negation test were derived by an
-// independent hand enumeration of the transition relation, not by Apalache,
-// and must be confirmed by a real `quint verify` run before being quoted
-// anywhere else.
+// VERIFICATION STATUS: this model has still never been typechecked, run,
+// tested or verified. It was written without a working `quint` installation,
+// from the syntax exercised by segment_lifecycle.qnt, realtime_connection.qnt
+// and capture_resume.qnt alone. Every claim below is INTENDED behaviour until
+// the commands in formal/ASYNC_MODELS.md have been run green. The refutation
+// depths quoted beside each negation test were derived by an independent hand
+// enumeration of the transition relation, not by Apalache, and must be
+// confirmed by a real `quint verify` run before being quoted anywhere else.
+//
+// A SECOND MODEL OF THIS MACHINE HAS BEEN EXECUTED. formal/tlc/playback_session.tla
+// is a hand-written TLA+ transcription, written from the Dart rather than from
+// this file, and checked exhaustively by the pinned tla2tools jar (which needs
+// only java, so it runs where quint cannot):
+//
+//     formal/scripts/check-playback-session-tlc.sh
+//     formal/playback_session.fm.toml    <- the executed numbers
+//
+// Running it found that BOTH defects recorded below are FIXED in the shipped
+// Dart, and that every line reference in this file is 20-40 lines short of its
+// target. The two `defect_invariants` at the bottom are therefore stale: they
+// describe code that no longer exists. They are annotated in place rather than
+// deleted, because the shape of a defect that was fixed is worth keeping, and
+// the TLA+ module carries both as SAFETY invariants with a switch that
+// mechanically reintroduces the defect on demand (formal/VACUITY.md).
+//
+// DO NOT quote this file's claims as results. Nothing here has been run.
 //
 // Sources:
 //   lib/src/services/playback_session_policy.dart
@@ -945,7 +961,18 @@ module playback_session {
   // Defect invariants (each expected to produce a COUNTEREXAMPLE)
   // ---------------------------------------------------------------------------
 
-  // DEFECT 1 - a successful load of an EMPTY playlist lands in `playing`.
+  // DEFECT 1 - FIXED IN THE DART; THIS ENTRY IS STALE.
+  //
+  // The guard this entry says is absent is now at
+  // playback_session_policy.dart:295 -- `if (timeline.isEmpty) return
+  // loadFailed(state, generation, 'No local audio in that range.')`. Confirmed
+  // by executing formal/tlc/playback_session.tla, where the same property is
+  // `LoadedHasATimeline`, holds over the whole reachable state graph, and is
+  // refuted on demand by setting `EmptyLoadGuard = FALSE`. The paragraph below
+  // is kept because the SHAPE of the defect is worth keeping; its line
+  // references are to a version of the file that no longer exists.
+  //
+  // a successful load of an EMPTY playlist lands in `playing`.
   // playback_session_policy.dart:258-301 has no empty-timeline guard: the
   // `timeline.isNotEmpty` test at :274 governs only the held seek, and :291-300
   // installs `phase: PlaybackPhase.playing` unconditionally. The result is a
@@ -961,7 +988,18 @@ module playback_session {
     (s.phase == PHASE_PLAYING or s.phase == PHASE_PAUSED)
       .implies(not(tl_is_empty(s.timeline)))
 
-  // DEFECT 2 - a seek acknowledgement identifies a generation, not a seek.
+  // DEFECT 2 - FIXED IN THE DART; THIS ENTRY IS STALE.
+  //
+  // `seek` now allocates a monotone `seekToken` (playback_session_policy.dart:381)
+  // and `seekApplied` matches on it as well as the generation (:404), which is
+  // exactly the seek identity this entry says is missing. Confirmed by
+  // executing formal/tlc/playback_session.tla, where the same property is
+  // `SeekAckMatchesItsSeek`, holds over the whole reachable state graph, and is
+  // refuted on demand by setting `SeekTokenGuard = FALSE` -- producing the
+  // drag-then-first-ack trace described below in six states. The paragraph
+  // below is kept for the shape; its line references are stale.
+  //
+  // a seek acknowledgement identifies a generation, not a seek.
   // `seek` does not allocate a generation (playback_session_policy.dart:344-350)
   // and `seekApplied` matches on the generation alone (:359), so when two seeks
   // are outstanding under one generation the first acknowledgement to arrive

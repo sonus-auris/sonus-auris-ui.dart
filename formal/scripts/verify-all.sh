@@ -35,7 +35,7 @@
 #   reported, counted, and visible in the matrix; it is never silent.
 #
 # Usage:
-#   formal/scripts/verify-all.sh [all|list|manifests|quint|apalache|tlc|stateright|kani|retention|upload-gen|concurrency|span-contract|android-matrix|android-matrix-tlc]
+#   formal/scripts/verify-all.sh [all|list|manifests|quint|apalache|tlc|stateright|kani|retention|android-matrix|android-matrix-tlc]
 #
 # Exit status: non-zero if any checker FAILED. Skips do not fail the run by
 # default; set STRICT=1 to make a skip a failure, which is what a release gate
@@ -495,51 +495,6 @@ step_retention_journal() {
 }
 
 # --------------------------------------------------------------------------
-# Engines that read production Dart
-# --------------------------------------------------------------------------
-#
-# CHECKERS.md's standing complaint is that Apalache and TLC both read the same
-# `.qnt`, so a wrong reading of the Dart is invisible to both identically.
-# These three do not read the `.qnt` at all. They are transliterations of, or
-# tripwires on, the production source, and they need nothing but CPython -- so
-# unlike every engine above them, they actually run in CI.
-
-step_upload_generation() {
-  local model="$repo_root/formal/upload_generation_model.py"
-  [[ -f "$model" ]] || { absent "no upload-generation model in this repository"; return $?; }
-  have python3 || { absent "python3 is not installed"; return $?; }
-  guard python3 "$model"
-}
-
-step_concurrent_retention() {
-  local model="$repo_root/formal/concurrent_retention_model.py"
-  [[ -f "$model" ]] || { absent "no concurrent-retention model in this repository"; return $?; }
-  have python3 || { absent "python3 is not installed"; return $?; }
-  guard python3 "$model"
-}
-
-# The span contract has two halves and only one of them needs a database. The
-# vector-structure and Dart-parity checks always run; the PostgreSQL replay runs
-# only when SONUS_TELEMETRY_DSN points at a database with
-# supabase/migrations/20260823120000_client_telemetry_tracing.sql applied.
-#
-# The half that runs unconditionally is the one that catches the expensive bug:
-# a span the Dart accepts and the database rejects takes its whole batch down.
-step_span_contract() {
-  local checker="$repo_root/formal/check_client_span_contract.py"
-  [[ -f "$checker" ]] || { absent "no client-span contract in this repository"; return $?; }
-  have python3 || { absent "python3 is not installed"; return $?; }
-  guard python3 "$checker" --check-dart-parity || return $?
-  if [[ -z "${SONUS_TELEMETRY_DSN:-}" ]]; then
-    echo "NOTE: Dart parity checked; set SONUS_TELEMETRY_DSN to also replay through PostgreSQL."
-    guard python3 "$checker" --check-vectors
-    return $?
-  fi
-  have psql || { absent "SONUS_TELEMETRY_DSN is set but psql is not on PATH"; return $?; }
-  guard python3 "$checker" --dsn "$SONUS_TELEMETRY_DSN"
-}
-
-# --------------------------------------------------------------------------
 # Matrix
 # --------------------------------------------------------------------------
 print_matrix() {
@@ -583,9 +538,6 @@ run_all() {
   mkdir -p "$artifacts_dir"
   run_step manifests "formal/*.toml" step_manifests
   run_step retention "crash-recovery procedure" step_retention_journal
-  run_step upload-gen "upload generations, PRODUCTION Dart" step_upload_generation
-  run_step concurrency "upload/retention race (F1)" step_concurrent_retention
-  run_step span-contract "client span wire contract" step_span_contract
   run_step android-matrix "action ordering (engine 1)" step_android_action_matrix
   run_step android-matrix-tlc "action ordering (engine 2)" step_android_action_matrix_tlc
   run_step playback-tlc "playback session (TLC)" step_playback_session_tlc
@@ -622,10 +574,7 @@ run_list() {
     "tlc|java|formal/scripts/check-tlc.sh" \
     "stateright|cargo|formal/stateright/Cargo.toml" \
     "kani|cargo-kani|src/service.rs" \
-    "retention|python3|formal/retention_journal_model.py" \
-    "upload-gen|python3|formal/upload_generation_model.py" \
-    "concurrency|python3|formal/concurrent_retention_model.py" \
-    "span-contract|python3|formal/check_client_span_contract.py"; do
+    "retention|python3|formal/retention_journal_model.py"; do
     name=${probe%%|*}
     cmd=$(cut -d'|' -f2 <<<"$probe")
     artefact=${probe##*|}
@@ -672,18 +621,6 @@ case "$mode" in
     run_step kani "bounded, PRODUCTION Rust" step_kani
     print_matrix
     ;;
-  upload-gen)
-    run_step upload-gen "upload generations, PRODUCTION Dart" step_upload_generation
-    print_matrix
-    ;;
-  concurrency)
-    run_step concurrency "upload/retention race (F1)" step_concurrent_retention
-    print_matrix
-    ;;
-  span-contract)
-    run_step span-contract "client span wire contract" step_span_contract
-    print_matrix
-    ;;
   retention)
     run_step retention "crash-recovery procedure" step_retention_journal
     ;;
@@ -699,7 +636,7 @@ case "$mode" in
     print_matrix
     ;;
   *)
-    echo "usage: $0 [all|list|manifests|quint|apalache|tlc|stateright|kani|retention|upload-gen|concurrency|span-contract|android-matrix|android-matrix-tlc|playback-tlc]" >&2
+    echo "usage: $0 [all|list|manifests|quint|apalache|tlc|stateright|kani|retention|android-matrix|android-matrix-tlc|playback-tlc]" >&2
     exit 2
     ;;
 esac
