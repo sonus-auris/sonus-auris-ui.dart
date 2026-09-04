@@ -279,14 +279,49 @@ class RecordingSegment {
 
   factory RecordingSegment.fromJson(Map<String, dynamic> json) {
     final nextGeneration = _asPositiveInt(json['nextUploadGeneration']);
-    final activeGeneration = _asNonNegativeInt(json['activeUploadGeneration']);
+    final storedActiveGeneration = _asNonNegativeInt(
+      json['activeUploadGeneration'],
+    );
     final acknowledgedGeneration = _asNonNegativeInt(
       json['acknowledgedUploadGeneration'],
     );
+    // A live attempt always strictly exceeds the last acknowledged one:
+    // `SegmentUploadStateMachine.begin` clamps the generation it allocates
+    // above both counters, and `succeed`/`fail` clear the active one. So
+    // `active <= acknowledged` with `active > 0` is a state no running process
+    // can produce, and reading it back means the index is damaged -- a torn
+    // write, a downgrade to an older build, or a hand-edited file.
+    //
+    // Left as-is it is not merely untidy. `succeed()`'s only guard is
+    // `activeUploadGeneration == generation`, so a late success carrying the
+    // stale generation would satisfy it and overwrite a *newer* durable
+    // acknowledgement with an older one. Dropping the impossible claim to
+    // upload authority makes that late result stutter instead, which is the
+    // behaviour every other path already has.
+    //
+    // The clamp is deliberately narrow rather than "clear it on every load".
+    // `loadSegments()` also runs mid-process, inside
+    // `AppController._commitSegmentMutation`, and clearing a genuinely live
+    // generation there would make the in-flight upload's `succeed()` stutter
+    // and silently drop a completed upload. The condition below cannot fire
+    // in-process, so only corruption is affected.
+    //
+    // Checked by `formal/upload_generation_model.py`, whose
+    // `corrupt-index-regresses-acknowledgement` scenario reproduces this
+    // exact trace when the clamp is absent.
+    final activeGeneration =
+        storedActiveGeneration > 0 &&
+            storedActiveGeneration <= acknowledgedGeneration
+        ? 0
+        : storedActiveGeneration;
     final normalizedNextGeneration = [
       nextGeneration,
       activeGeneration + 1,
       acknowledgedGeneration + 1,
+      // Preserve the allocator's monotonicity even when the stored active
+      // generation was discarded above: a future `begin` must not reissue a
+      // number the damaged index already used.
+      storedActiveGeneration + 1,
     ].reduce((left, right) => left > right ? left : right);
     return RecordingSegment(
       id: json['id'] as String,
