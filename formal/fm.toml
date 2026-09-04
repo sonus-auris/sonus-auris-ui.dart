@@ -31,7 +31,15 @@ tombstone_stages = 4
 plaintext_retention_hours = 100
 logical_tick_scale = "abstract; deadline is fixed and cannot be extended"
 remote_put_identity = "all retries address one logical segment object"
-crash_model = "restart clears volatile upload state and preserves persisted index/tombstone state"
+# CONTRADICTED BY THE CODE, and now partly repaired. `upload_generation_model.py`
+# checked this against the Dart: `RecordingSegment.toJson`/`fromJson` round-trip
+# `activeUploadGeneration` verbatim and nothing calls
+# `SegmentUploadStateMachine.restart`, so a restart RELOADS the active
+# generation rather than clearing it. Both Quint engines inherit this assumption
+# from here, so their agreement says nothing about it. The `fromJson` clamp now
+# drops the impossible case (active <= acknowledged); the general statement
+# below is still stronger than what the code does.
+crash_model = "PARTIAL: restart does not clear volatile upload state; fromJson only clamps the impossible active<=acknowledged case -- see formal/upload_generation_model.py"
 network_model = "successful egress is represented only after on-device sealing"
 
 [toolchain]
@@ -103,3 +111,88 @@ invariants = [
 ]
 production_symbols = ["SegmentIndex", "RetentionMutationStage", "loadSegments", "enforceDeviceRetention"]
 refinement_status = "required"
+
+# ---------------------------------------------------------------------------
+# Executable procedures over production Dart
+# ---------------------------------------------------------------------------
+#
+# These need nothing but CPython, so unlike the Quint-based engines above they
+# actually run in CI. They also do not read segment_lifecycle.qnt, so a wrong
+# reading of the Dart is not invisible to them the way it is to two engines that
+# share one model.
+
+[procedures.upload_generation]
+schema_version = 1
+id = "sonus-upload-generation-v1"
+model = "formal/upload_generation_model.py"
+runner = "python3"
+claim = "exhaustive-explicit-state-over-transliterated-production-dart"
+max_generation = 3
+invariants = [
+  "domain-bounds",
+  "generation-binding",
+  "uploaded-requires-verified-remote",
+  "upload-authority-requires-local-plaintext",
+  "uploading-has-authority",
+  "late-result-stutters",
+  "projection-is-content-free",
+]
+# A counterexample is the deliverable. When one stops reproducing the fix has
+# landed and the scenario should be retired deliberately, not deleted quietly.
+defect_scenarios = ["corrupt-index-regresses-acknowledgement"]
+# Declared equivalent, not passed; the argument and its source tripwire are in
+# the model.
+equivalent_mutants = ["invalidate_does_not_advance"]
+production_symbols = [
+  "SegmentUploadStateMachine",
+  "SegmentIndexCommit",
+  "RecordingSegment.fromJson",
+  "RecordingSegment.toJson",
+]
+refinement_status = "syntactic-tripwire-only"
+
+[procedures.concurrent_retention]
+schema_version = 1
+id = "sonus-concurrent-retention-v1"
+model = "formal/concurrent_retention_model.py"
+runner = "python3"
+claim = "exhaustive-two-worker-interleaving-over-one-segment"
+audit_finding = "AUDIT-2026-08-22 F1"
+invariants = [
+  "no-unrecoverable-audio-loss",
+  "acknowledgement-is-durable",
+  # Scoped to exclude retention's own mutation window, which is the
+  # crash-consistency gap the tombstone journal explains and
+  # retention_journal_model.py already checks.
+  "index-does-not-claim-deleted-audio",
+  "lease-is-exclusive",
+]
+configurations = ["unguarded", "generation_guard", "reread", "lease", "production"]
+# Four of five are expected unsafe, each for a different reason, and that is the
+# result rather than a defect in the model. `generation_guard`: retention is not
+# an upload transition. `reread`: only narrows the window. `lease`: the mutex is
+# not held across the network call, so serialising makes a write atomic but not
+# fresh. Before this branch, main itself detected as `unguarded`.
+expected_unsafe = ["unguarded", "generation_guard", "reread", "lease"]
+expected_safe = ["production"]
+production_symbols = [
+  "AppController._withSegmentIndex",
+  "AppController._commitSegmentMutation",
+  "AppController._enforceRetention",
+  "SegmentIndexCommit.spliced",
+]
+scope = "one segment, two workers, three steps each; cloud-retention expiry excluded so that a vanished remote key has exactly one cause"
+
+[procedures.client_span_contract]
+schema_version = 1
+id = "sonus-client-span-v1"
+model = "formal/check_client_span_contract.py"
+contract = "formal/contracts/client_span.v1.json"
+runner = "python3"
+claim = "cross-language-conformance-vectors"
+# The database half is skipped, never silently passed, when this is unset.
+database_env = "SONUS_TELEMETRY_DSN"
+production_symbols = ["ClientTelemetrySpan", "TelemetrySpanRecorder"]
+outcomes = ["accept", "reject", "sanitize"]
+parity_exempt = ["unknown-kind"]
+rationale = "a span the Dart accepts and the database rejects fails the insert for every span in its batch"
