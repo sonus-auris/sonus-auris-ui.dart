@@ -1,0 +1,523 @@
+{
+  "#meta": {
+    "description": "a four-seek drag whose acks arrive shuffled: only the newest token may clear the latch",
+    "format": "ITF",
+    "format-description": "https://apalache.informal.systems/docs/adr/015adr-trace.html",
+    "model": "playback-session-v1",
+    "name": "long_drag_acks_out_of_order",
+    "source": "formal/playback_trace_generator.py",
+    "varTypes": {
+      "error": "Str | None",
+      "generation": "Int",
+      "pendingSeek": "Int | None",
+      "phase": "Str",
+      "position": "Int",
+      "requestKind": "Str | None",
+      "requestSegmentId": "Str | None",
+      "seekToken": "Int",
+      "timelineId": "Str",
+      "timelineLength": "Int",
+      "timelineTotal": "Int"
+    }
+  },
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "error": null,
+      "generation": 0,
+      "mbt::actionTaken": "init",
+      "mbt::nondetPicks": {},
+      "pendingSeek": null,
+      "phase": "idle",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": null,
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": null,
+          "name": "load",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "request_window",
+      "mbt::nondetPicks": {},
+      "pendingSeek": null,
+      "phase": "loading",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": null,
+          "name": "play",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "load_succeeded",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "timelineId": "uneven"
+      },
+      "pendingSeek": null,
+      "phase": "playing",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": 0,
+          "name": "seek",
+          "offset": {
+            "#bigint": "10000000"
+          },
+          "position": {
+            "#bigint": "10000000"
+          },
+          "token": 1
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek",
+      "mbt::nondetPicks": {
+        "position": {
+          "#bigint": "10000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "10000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "10000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 1,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 4
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": 1,
+          "name": "seek",
+          "offset": {
+            "#bigint": "10000000"
+          },
+          "position": {
+            "#bigint": "40000000"
+          },
+          "token": 2
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek",
+      "mbt::nondetPicks": {
+        "position": {
+          "#bigint": "40000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "40000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "40000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 2,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 5
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": 1,
+          "name": "seek",
+          "offset": {
+            "#bigint": "50000000"
+          },
+          "position": {
+            "#bigint": "80000000"
+          },
+          "token": 3
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek",
+      "mbt::nondetPicks": {
+        "position": {
+          "#bigint": "80000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "80000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "80000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 3,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 6
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": 2,
+          "name": "seek",
+          "offset": {
+            "#bigint": "0"
+          },
+          "position": {
+            "#bigint": "120000000"
+          },
+          "token": 4
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek",
+      "mbt::nondetPicks": {
+        "position": {
+          "#bigint": "120000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 7
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek_applied",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "token": 2
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 8
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "position_reported",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "position": {
+          "#bigint": "10000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 9
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek_applied",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "token": 1
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 10
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "position_reported",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "position": {
+          "#bigint": "10000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 11
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek_applied",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "token": 3
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 12
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "position_reported",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "position": {
+          "#bigint": "10000000"
+        }
+      },
+      "pendingSeek": {
+        "#bigint": "120000000"
+      },
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 13
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "seek_applied",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "token": 4
+      },
+      "pendingSeek": null,
+      "phase": "playing",
+      "position": {
+        "#bigint": "120000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    },
+    {
+      "#meta": {
+        "index": 14
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "position_reported",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "position": {
+          "#bigint": "45000000"
+        }
+      },
+      "pendingSeek": null,
+      "phase": "playing",
+      "position": {
+        "#bigint": "45000000"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 4,
+      "timelineId": "uneven",
+      "timelineLength": 3,
+      "timelineTotal": {
+        "#bigint": "130000000"
+      }
+    }
+  ],
+  "vars": [
+    "phase",
+    "generation",
+    "position",
+    "pendingSeek",
+    "seekToken",
+    "error",
+    "timelineId",
+    "timelineTotal",
+    "timelineLength",
+    "requestKind",
+    "requestSegmentId"
+  ]
+}
