@@ -32,11 +32,14 @@ import 'src/models/recording_segment.dart';
 import 'src/models/storage_estimate.dart';
 import 'src/models/transfer_gate_status.dart';
 import 'src/models/upload_network_policy.dart';
+import 'src/models/voice_recognition_snapshot.dart';
 import 'src/services/voice_id/voice_profile_service.dart';
+import 'src/services/voice_id/voice_unlock_service.dart';
 import 'src/services/account_group_service.dart';
 import 'src/services/supabase_device_presence_client.dart';
 import 'src/theme/sonus_brand.dart';
 import 'src/theme/sonus_theme.dart';
+import 'src/widgets/account_deletion_section.dart';
 import 'src/widgets/supabase_auth_form.dart';
 import 'src/widgets/account_deletion_section.dart';
 import 'src/widgets/supabase_mfa_gate.dart';
@@ -214,6 +217,11 @@ class _AudioDashcamRootState extends State<AudioDashcamRoot>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _controller?.voiceUnlock.lock();
+    }
     if (state == AppLifecycleState.resumed) {
       final controller = _controller;
       if (controller != null) {
@@ -265,36 +273,554 @@ class _AudioDashcamRootState extends State<AudioDashcamRoot>
             // the current consent version.
             return ValueListenableBuilder<bool>(
               valueListenable: controller.onboardingComplete,
-              builder: (context, complete, _) {
-                if (complete) {
-                  final startOnHome = _freshSignInHomePolicy.pending;
-                  if (startOnHome) {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      _freshSignInHomePolicy.markHandled();
-                    });
-                  }
-                  return SettingsPage(
-                    controller: controller,
-                    startOnHome: startOnHome,
-                  );
-                }
-                return OnboardingFlow(
-                  controller: controller,
-                  // A legacy callback/OTP return relaunches the app with a
-                  // session (first factor or full AAL2). Resume at the
-                  // account step — where the mandatory MFA gate lives —
-                  // instead of throwing the user back to the welcome
-                  // screen.
-                  initialStep:
-                      viewModel.isSignedIn || viewModel.hasFirstFactorSession
-                      ? 1
-                      : 0,
-                );
-              },
+              builder: (context, complete, _) =>
+                  ValueListenableBuilder<VoiceUnlockSnapshot>(
+                    valueListenable: controller.voiceUnlockState,
+                    builder: (context, voiceUnlock, _) {
+                      final destination = resolveAppAccessDestination(
+                        isSignedIn: viewModel.isSignedIn,
+                        onboardingComplete: complete,
+                        voiceUnlockEnabled: voiceUnlock.enabled,
+                        voiceUnlockLocked: voiceUnlock.locked,
+                        accountRecoveryPending:
+                            voiceUnlock.accountRecoveryPending,
+                      );
+                      return switch (destination) {
+                        AppAccessDestination.authentication =>
+                          AccountAccessGate(
+                            key: const ValueKey('account-access-gate'),
+                            controller: controller,
+                          ),
+                        AppAccessDestination.accountRecovery => OnboardingFlow(
+                          key: const ValueKey('account-recovery-flow'),
+                          controller: controller,
+                          initialStep: 1,
+                        ),
+                        AppAccessDestination.onboarding => OnboardingFlow(
+                          key: const ValueKey('onboarding-flow'),
+                          controller: controller,
+                        ),
+                        AppAccessDestination.voiceUnlock => _VoiceUnlockGate(
+                          controller: controller,
+                        ),
+                        AppAccessDestination.application => SettingsPage(
+                          controller: controller,
+                          startOnHome: _startOnHomeAfterFreshSignIn(),
+                        ),
+                      };
+                    },
+                  ),
             );
           },
         );
       },
+    );
+  }
+
+  bool _startOnHomeAfterFreshSignIn() {
+    final startOnHome = _freshSignInHomePolicy.pending;
+    if (startOnHome) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _freshSignInHomePolicy.markHandled();
+      });
+    }
+    return startOnHome;
+  }
+}
+
+/// True only for an authentication transition completed after this process
+/// started. Restoring an already-authenticated session may keep the user's
+/// previous tab, but a fresh sign-in must always enter through Home.
+bool didCompleteSignIn({
+  required bool? previousSignedIn,
+  required bool isSignedIn,
+}) => previousSignedIn == false && isSignedIn;
+
+/// Holds a fresh-sign-in Home reset until every higher-priority access gate
+/// (onboarding, recovery, or voice unlock) has completed.
+class FreshSignInHomePolicy {
+  bool? _previousSignedIn;
+  bool _pending = false;
+
+  bool get pending => _pending;
+
+  void observe(bool isSignedIn) {
+    if (didCompleteSignIn(
+      previousSignedIn: _previousSignedIn,
+      isSignedIn: isSignedIn,
+    )) {
+      _pending = true;
+    } else if (!isSignedIn) {
+      _pending = false;
+    }
+    _previousSignedIn = isSignedIn;
+  }
+
+  void markHandled() => _pending = false;
+}
+
+enum AppAccessDestination {
+  authentication,
+  accountRecovery,
+  onboarding,
+  voiceUnlock,
+  application,
+}
+
+/// Resolves the fail-closed route shown by the full Flutter application.
+///
+/// Authentication always wins: neither completed onboarding nor a configured
+/// device may expose the application shell without a fresh passwordless AAL2
+/// session. A first-factor AAL1 session is intentionally treated as
+/// unauthenticated product access and remains inside [AccountAccessGate] for
+/// mandatory MFA verification.
+AppAccessDestination resolveAppAccessDestination({
+  required bool isSignedIn,
+  required bool onboardingComplete,
+  required bool voiceUnlockEnabled,
+  required bool voiceUnlockLocked,
+  required bool accountRecoveryPending,
+}) {
+  if (!isSignedIn) {
+    return AppAccessDestination.authentication;
+  }
+  if (accountRecoveryPending) {
+    return AppAccessDestination.accountRecovery;
+  }
+  if (!onboardingComplete) {
+    return AppAccessDestination.onboarding;
+  }
+  if (voiceUnlockEnabled && voiceUnlockLocked) {
+    return AppAccessDestination.voiceUnlock;
+  }
+  return AppAccessDestination.application;
+}
+
+/// Branded, full-screen passwordless account boundary used whenever the app
+/// does not hold a fresh passwordless AAL2 Supabase session.
+class AccountAccessGate extends StatefulWidget {
+  const AccountAccessGate({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<AccountAccessGate> createState() => _AccountAccessGateState();
+}
+
+class _AccountAccessGateState extends State<AccountAccessGate> {
+  final _emailController = TextEditingController();
+  final _codeController = TextEditingController();
+  final _supabaseUrlController = TextEditingController();
+  final _supabaseAnonKeyController = TextEditingController();
+  StreamSubscription<String>? _messageToastSubscription;
+  bool _supabaseProjectSeeded = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _messageToastSubscription = widget.controller.messageEvents.listen(
+      _queueMessageToast,
+    );
+  }
+
+  @override
+  void dispose() {
+    _messageToastSubscription?.cancel();
+    _emailController.dispose();
+    _codeController.dispose();
+    _supabaseUrlController.dispose();
+    _supabaseAnonKeyController.dispose();
+    super.dispose();
+  }
+
+  void _queueMessageToast(String message) {
+    if (!mounted || message.trim().isEmpty) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Semantics(liveRegion: true, child: Text(message)),
+          duration: const Duration(seconds: 8),
+          showCloseIcon: true,
+        ),
+      );
+    });
+  }
+
+  void _seedSupabaseProject(AppViewModel viewModel) {
+    if (_supabaseProjectSeeded) {
+      return;
+    }
+    _supabaseUrlController.text = viewModel.config.supabaseUrl;
+    _supabaseAnonKeyController.text = viewModel.config.supabaseAnonKey;
+    _supabaseProjectSeeded = true;
+  }
+
+  Future<void> _persistSupabaseProject(AppViewModel viewModel) {
+    return widget.controller.saveConfig(
+      viewModel.config.copyWith(
+        supabaseUrl: _supabaseUrlController.text.trim(),
+        supabaseAnonKey: _supabaseAnonKeyController.text.trim(),
+      ),
+    );
+  }
+
+  Future<bool> _requestCode(AppViewModel viewModel, String email) async {
+    if (_busy) {
+      return false;
+    }
+    setState(() => _busy = true);
+    try {
+      await _persistSupabaseProject(viewModel);
+      return await widget.controller.requestSupabaseEmailOtp(email: email);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  Future<void> _submitCode(
+    AppViewModel viewModel,
+    String email,
+    String code,
+  ) async {
+    if (_busy) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await _persistSupabaseProject(viewModel);
+      await widget.controller.confirmSupabaseEmailOtp(email: email, code: code);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  Future<void> _signOut() async {
+    if (_busy) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.controller.signOutSupabase();
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<AppViewModel>(
+      stream: widget.controller.viewModels,
+      builder: (context, snapshot) {
+        final viewModel = snapshot.data;
+        if (viewModel == null || viewModel.isInitializing) {
+          return const LoadingPage();
+        }
+        _seedSupabaseProject(viewModel);
+        return Scaffold(
+          key: const ValueKey('signed-out-auth-page'),
+          appBar: AppBar(
+            titleSpacing: 16,
+            title: const SonusWordmark(),
+            automaticallyImplyLeading: false,
+          ),
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: _buildAccountAccess(viewModel),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAccountAccess(AppViewModel viewModel) {
+    final theme = Theme.of(context);
+    if (viewModel.hasFirstFactorSession) {
+      return Column(
+        key: const ValueKey('full-screen-mfa-gate'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Icon(Icons.security, size: 48, color: SonusColors.orange500),
+          const SizedBox(height: 14),
+          SupabaseMfaGate(controller: widget.controller),
+          const SizedBox(height: 10),
+          TextButton.icon(
+            onPressed: _busy ? null : _signOut,
+            icon: const Icon(Icons.logout),
+            label: const Text('Use a different account — sign out'),
+          ),
+          if (viewModel.message != null) ...[
+            const SizedBox(height: 8),
+            _AccountAccessMessage(message: viewModel.message!),
+          ],
+        ],
+      );
+    }
+
+    final configured =
+        viewModel.hasSupabaseAuthConfig &&
+        validateSupabaseAnonKey(viewModel.config.supabaseAnonKey) == null;
+    return Column(
+      key: const ValueKey('full-screen-email-otp-gate'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Icon(
+          Icons.verified_user_outlined,
+          size: 52,
+          color: SonusColors.orange500,
+        ),
+        const SizedBox(height: 14),
+        Text(
+          'Sign in or create your account',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Use one 6-digit email code to sign up or sign in. No password or '
+          'email link is required.',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 20),
+        SupabaseAuthForm(
+          emailController: _emailController,
+          codeController: _codeController,
+          supabaseUrlController: _supabaseUrlController,
+          supabaseAnonKeyController: _supabaseAnonKeyController,
+          showProjectConfiguration: !configured,
+          enabled: !_busy,
+          onRequestCode: (email) => _requestCode(viewModel, email),
+          onSubmitCode: (email, code) => _submitCode(viewModel, email, code),
+        ),
+        if (viewModel.message != null) ...[
+          const SizedBox(height: 12),
+          _AccountAccessMessage(message: viewModel.message!),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            TextButton(
+              onPressed: () => _openPublicPage(context, _privacyPolicyUrl),
+              child: const Text('Privacy'),
+            ),
+            TextButton(
+              onPressed: () => _openPublicPage(context, _accountDeletionUrl),
+              child: const Text('Account deletion'),
+            ),
+            TextButton(
+              onPressed: () => _openPublicPage(context, _supportUrl),
+              child: const Text('Support'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AccountAccessMessage extends StatelessWidget {
+  const _AccountAccessMessage({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey('account-access-inline-message'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: SelectableText(message),
+      ),
+    );
+  }
+}
+
+class _VoiceUnlockGate extends StatefulWidget {
+  const _VoiceUnlockGate({required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<_VoiceUnlockGate> createState() => _VoiceUnlockGateState();
+}
+
+class _VoiceUnlockGateState extends State<_VoiceUnlockGate> {
+  bool _capturing = false;
+  String? _message;
+
+  Future<void> _verify() async {
+    if (_capturing) {
+      return;
+    }
+    setState(() {
+      _capturing = true;
+      _message =
+          'Listening for 8 seconds — say your passphrase, then the challenge words.';
+    });
+    final result = await widget.controller.verifyVoiceUnlock();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _capturing = false;
+      _message = result;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(result), duration: const Duration(seconds: 8)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<VoiceUnlockSnapshot>(
+      valueListenable: widget.controller.voiceUnlockState,
+      builder: (context, state, _) => Scaffold(
+        appBar: AppBar(title: const SonusWordmark()),
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Icon(
+                          Icons.record_voice_over_outlined,
+                          size: 56,
+                          color: SonusColors.green700,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Unlock with your voice',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.headlineSmall,
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Say your private passphrase, followed immediately by these randomized words:',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 18),
+                        Semantics(
+                          liveRegion: true,
+                          label: 'Challenge words: ${state.challenge}',
+                          child: Container(
+                            padding: const EdgeInsets.all(18),
+                            decoration: BoxDecoration(
+                              color: SonusColors.green50,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: SonusColors.green200),
+                            ),
+                            child: SelectableText(
+                              state.challenge,
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.1,
+                                  ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        FilledButton.icon(
+                          key: const ValueKey('voice-unlock-verify'),
+                          onPressed: _capturing || state.busy ? null : _verify,
+                          icon: _capturing
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.mic),
+                          label: Text(
+                            _capturing
+                                ? 'Listening for 8 seconds…'
+                                : 'Speak to unlock',
+                          ),
+                        ),
+                        if ((_message ?? state.message) != null) ...[
+                          const SizedBox(height: 12),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              _message ?? state.message!,
+                              key: const ValueKey('voice-unlock-message'),
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        TextButton.icon(
+                          onPressed: _capturing
+                              ? null
+                              : widget.controller.recoverVoiceUnlockWithAccount,
+                          icon: const Icon(Icons.security),
+                          label: const Text(
+                            'Reset with email code and two-factor verification',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'The randomized words make a recording of an older unlock attempt insufficient. Voice unlock protects this app screen; Supabase email OTP and MFA remain the account security boundary.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: SonusColors.inkSoft,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -939,14 +1465,14 @@ class _SettingsPageState extends State<SettingsPage> {
   final _s3AccessKeyController = TextEditingController();
   final _s3SecretKeyController = TextEditingController();
   final _s3SessionTokenController = TextEditingController();
-  final _supabaseUrlController = TextEditingController();
-  final _supabaseAnonKeyController = TextEditingController();
   final _sttApiKeyController = TextEditingController();
 
   String? _syncedDeviceId;
   CloudProvider _selectedProvider = CloudProvider.s3;
   bool _uploadEnabled = true;
   int _selectedIndex = 0;
+  StreamSubscription<void>? _captureNotificationTapSubscription;
+  StreamSubscription<String>? _messageToastSubscription;
 
   /// Persisted so an OS-kill + relaunch (e.g. the low-memory killer reclaiming
   /// the backgrounded app, which `flutter_foreground_task` then restarts) lands
@@ -961,6 +1487,13 @@ class _SettingsPageState extends State<SettingsPage> {
     } else {
       unawaited(_restoreSelectedTab());
     }
+    _captureNotificationTapSubscription = widget
+        .controller
+        .captureNotificationTaps
+        .listen((_) => _showHomeFromCaptureNotification());
+    _messageToastSubscription = widget.controller.messageEvents.listen(
+      _queueMessageToast,
+    );
   }
 
   @override
@@ -972,16 +1505,48 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  void _queueMessageToast(String message) {
+    if (!mounted) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 8),
+          showCloseIcon: true,
+        ),
+      );
+    });
+  }
+
   Future<void> _restoreSelectedTab() async {
+    final openedFromCapture = await widget.controller
+        .consumePendingCaptureNotificationTap();
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getInt(_kLastTabKey);
-    if (!widget.startOnHome &&
+    if (!mounted) {
+      return;
+    }
+    if (openedFromCapture) {
+      _showHomeFromCaptureNotification();
+    } else if (!widget.startOnHome &&
         saved != null &&
         saved >= 0 &&
-        saved <= 4 &&
-        mounted) {
+        saved <= 4) {
       setState(() => _selectedIndex = saved);
     }
+  }
+
+  void _showHomeFromCaptureNotification() {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _selectedIndex = 0);
+    unawaited(_persistSelectedTab(0));
   }
 
   Future<void> _persistSelectedTab(int index) async {
@@ -991,6 +1556,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _captureNotificationTapSubscription?.cancel();
+    _messageToastSubscription?.cancel();
     for (final controller in [
       _deviceRetentionController,
       _cloudRetentionController,
@@ -1007,8 +1574,6 @@ class _SettingsPageState extends State<SettingsPage> {
       _s3AccessKeyController,
       _s3SecretKeyController,
       _s3SessionTokenController,
-      _supabaseUrlController,
-      _supabaseAnonKeyController,
       _sttApiKeyController,
     ]) {
       controller.dispose();
@@ -1208,17 +1773,11 @@ class _SettingsPageState extends State<SettingsPage> {
         page: page,
         viewModel: viewModel,
         accountSection: _AccountSection(
-          controller: widget.controller,
           isSignedIn: viewModel.isSignedIn,
-          hasFirstFactorSession: viewModel.hasFirstFactorSession,
           signedInEmail: viewModel.signedInEmail,
           isDeviceRegistered: viewModel.isDeviceRegistered,
           isAwaitingDeviceRegistration: viewModel.isAwaitingDeviceRegistration,
           isRecording: viewModel.recorder.isRecording,
-          supabaseUrlController: _supabaseUrlController,
-          supabaseAnonKeyController: _supabaseAnonKeyController,
-          onRequestCode: (email) => _requestCode(viewModel, email),
-          onSubmitCode: (email, code) => _submitCode(viewModel, email, code),
           onSignOut: (keepRecording) =>
               widget.controller.signOutSupabase(keepRecording: keepRecording),
         ),
@@ -1281,8 +1840,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _s3AccessKeyController.text = secrets.s3AccessKeyId;
     _s3SecretKeyController.text = secrets.s3SecretAccessKey;
     _s3SessionTokenController.text = secrets.s3SessionToken;
-    _supabaseUrlController.text = config.supabaseUrl;
-    _supabaseAnonKeyController.text = config.supabaseAnonKey;
     _sttApiKeyController.text = secrets.sttApiKey;
     _selectedProvider = config.cloudProvider;
     _uploadEnabled = config.uploadEnabled;
@@ -1307,8 +1864,6 @@ class _SettingsPageState extends State<SettingsPage> {
       s3Region: _s3RegionController.text,
       s3Prefix: _s3PrefixController.text,
       s3Endpoint: _s3EndpointController.text,
-      supabaseUrl: _supabaseUrlController.text.trim(),
-      supabaseAnonKey: _supabaseAnonKeyController.text.trim(),
     );
     // copyWith preserves the Supabase session fields (access/refresh/expiry/
     // email) that have no form field, so saving settings never erases identity.
@@ -1322,29 +1877,6 @@ class _SettingsPageState extends State<SettingsPage> {
     await widget.controller.saveConfig(config);
     await widget.controller.saveSecrets(secrets);
     _syncedDeviceId = null;
-  }
-
-  Future<void> _persistSupabaseConfig(AppViewModel viewModel) async {
-    await widget.controller.saveConfig(
-      viewModel.config.copyWith(
-        supabaseUrl: _supabaseUrlController.text.trim(),
-        supabaseAnonKey: _supabaseAnonKeyController.text.trim(),
-      ),
-    );
-  }
-
-  Future<bool> _requestCode(AppViewModel viewModel, String email) async {
-    await _persistSupabaseConfig(viewModel);
-    return widget.controller.requestSupabaseEmailOtp(email: email);
-  }
-
-  Future<void> _submitCode(
-    AppViewModel viewModel,
-    String email,
-    String code,
-  ) async {
-    await _persistSupabaseConfig(viewModel);
-    await widget.controller.confirmSupabaseEmailOtp(email: email, code: code);
   }
 
   int _parseInt(String value, int fallback) {
@@ -2559,35 +3091,23 @@ class _ConfigureActionBar extends StatelessWidget {
   }
 }
 
-/// Supabase identity: project config plus passwordless email-code sign-in. When
-/// signed in, the controller registers the device and uploads run under the
-/// verified account. The one-time code is held only transiently in a local field.
+/// Authenticated account management. Sign-in and mandatory MFA are owned by the
+/// root [AccountAccessGate], so Configuration never becomes an alternate path
+/// around the app-level authentication boundary.
 class _AccountSection extends StatefulWidget {
   const _AccountSection({
-    required this.controller,
     required this.isSignedIn,
-    required this.hasFirstFactorSession,
     required this.signedInEmail,
     required this.isDeviceRegistered,
     required this.isAwaitingDeviceRegistration,
     required this.isRecording,
-    required this.supabaseUrlController,
-    required this.supabaseAnonKeyController,
-    required this.onRequestCode,
-    required this.onSubmitCode,
     required this.onSignOut,
   });
 
-  final AppController controller;
   final bool isSignedIn;
-  final bool hasFirstFactorSession;
   final String? signedInEmail;
   final bool isDeviceRegistered;
   final bool isAwaitingDeviceRegistration;
-  final TextEditingController supabaseUrlController;
-  final TextEditingController supabaseAnonKeyController;
-  final Future<bool> Function(String email) onRequestCode;
-  final Future<void> Function(String email, String code) onSubmitCode;
   final bool isRecording;
   final Future<void> Function(bool keepRecording) onSignOut;
 
@@ -2596,8 +3116,6 @@ class _AccountSection extends StatefulWidget {
 }
 
 class _AccountSectionState extends State<_AccountSection> {
-  final _emailController = TextEditingController();
-  final _codeController = TextEditingController();
   bool _busy = false;
 
   Future<void> _confirmSignOut() async {
@@ -2633,13 +3151,6 @@ class _AccountSectionState extends State<_AccountSection> {
       return;
     }
     await _runAccountAction(() => widget.onSignOut(keepRecording));
-  }
-
-  @override
-  void dispose() {
-    _emailController.dispose();
-    _codeController.dispose();
-    super.dispose();
   }
 
   Future<void> _runAccountAction(Future<void> Function() action) async {
@@ -2683,9 +3194,6 @@ class _AccountSectionState extends State<_AccountSection> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final hasBundledSupabaseConfig =
-        AppConfig.defaultSupabaseUrl.trim().isNotEmpty &&
-        validateSupabaseAnonKey(AppConfig.defaultSupabaseAnonKey) == null;
     if (widget.isSignedIn) {
       final status = widget.isDeviceRegistered
           ? 'Device registered.'
@@ -2735,49 +3243,15 @@ class _AccountSectionState extends State<_AccountSection> {
         ),
       );
     }
-    if (widget.hasFirstFactorSession) {
-      return _Section(
-        title: 'Account security',
-        icon: Icons.security,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SupabaseMfaGate(controller: widget.controller),
-            const SizedBox(height: 8),
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : () => _runAccountAction(() => widget.onSignOut(false)),
-              child: const Text('Cancel and sign out'),
-            ),
-          ],
-        ),
-      );
-    }
     return _Section(
       title: 'Account',
       icon: Icons.account_circle_outlined,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Sign in to record under your account and back up to cloud storage.',
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 12),
-          SupabaseAuthForm(
-            emailController: _emailController,
-            codeController: _codeController,
-            supabaseUrlController: widget.supabaseUrlController,
-            supabaseAnonKeyController: widget.supabaseAnonKeyController,
-            showProjectConfiguration: !hasBundledSupabaseConfig,
-            enabled: !_busy,
-            onRequestCode: widget.onRequestCode,
-            onSubmitCode: widget.onSubmitCode,
-          ),
-          const SizedBox(height: 8),
-          _legalLinks(),
-        ],
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          'Your session ended. Returning to the secure sign-in page…',
+          style: theme.textTheme.bodySmall,
+        ),
       ),
     );
   }
@@ -3235,8 +3709,22 @@ class _VoiceIdSectionState extends State<_VoiceIdSection> {
   }
 
   Future<void> _addSample() async {
+    final enrollment = await _voiceProfileDialog(
+      initialLabel: _samples.isEmpty
+          ? 'My voice'
+          : 'Voice ${_samples.length + 1}',
+      initialColor: VoiceProfileService.colorForPosition(_samples.length),
+      title: 'Add a voice',
+      actionLabel: 'Use last 5 seconds',
+    );
+    if (enrollment == null || !mounted) {
+      return;
+    }
     setState(() => _busy = true);
-    final message = await widget.controller.enrollVoiceSample();
+    final message = await widget.controller.enrollVoiceSample(
+      label: enrollment.label,
+      colorValue: enrollment.colorValue,
+    );
     if (!mounted) {
       return;
     }
@@ -3253,6 +3741,108 @@ class _VoiceIdSectionState extends State<_VoiceIdSection> {
       setState(() => _status = 'Voice sample removed.');
     }
     await _refresh();
+  }
+
+  Future<void> _editSample(VoiceProfileSample sample) async {
+    final updated = await _voiceProfileDialog(
+      initialLabel: sample.label,
+      initialColor: sample.colorValue,
+      title: 'Edit voice',
+      actionLabel: 'Save',
+    );
+    if (updated == null) {
+      return;
+    }
+    await widget.controller.renameVoiceSample(sample.id, updated.label);
+    await widget.controller.updateVoiceSampleColor(
+      sample.id,
+      updated.colorValue,
+    );
+    if (mounted) {
+      setState(() => _status = 'Voice profile updated.');
+    }
+    await _refresh();
+  }
+
+  Future<({String label, int colorValue})?> _voiceProfileDialog({
+    required String initialLabel,
+    required int initialColor,
+    required String title,
+    required String actionLabel,
+  }) async {
+    final label = TextEditingController(text: initialLabel);
+    var colorValue = initialColor;
+    final result = await showDialog<({String label, int colorValue})>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: label,
+                autofocus: true,
+                maxLength: 40,
+                decoration: const InputDecoration(labelText: 'Voice name'),
+              ),
+              const SizedBox(height: 8),
+              const Text('Waveform color'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                children: [
+                  for (final candidate in VoiceProfileService.profileColors)
+                    Semantics(
+                      button: true,
+                      selected: colorValue == candidate,
+                      label: 'Select voice color',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(99),
+                        onTap: () =>
+                            setDialogState(() => colorValue = candidate),
+                        child: Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: Color(candidate),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: colorValue == candidate
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : Colors.transparent,
+                              width: 3,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final name = label.text.trim();
+                if (name.isEmpty) {
+                  return;
+                }
+                Navigator.pop(context, (label: name, colorValue: colorValue));
+              },
+              child: Text(actionLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+    label.dispose();
+    return result;
   }
 
   @override
@@ -3277,8 +3867,9 @@ class _VoiceIdSectionState extends State<_VoiceIdSection> {
             title: const Text('Recognize my voice'),
             subtitle: const Text(
               'Match speech against your enrolled samples so insights and '
-              'commands are about you. Samples and voiceprints stay on this '
-              'device.',
+              'commands can identify a named voice. Only protected MFCC '
+              'fingerprints are retained on this device; enrollment audio is '
+              'discarded.',
             ),
             value: config.voiceIdEnabled,
             onChanged: (v) =>
@@ -3305,15 +3896,33 @@ class _VoiceIdSectionState extends State<_VoiceIdSection> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               dense: true,
-              leading: const Icon(Icons.graphic_eq),
-              title: Text(
-                'Sample from '
-                '${sample.createdAtUtc.toLocal().toString().split('.').first}',
+              leading: CircleAvatar(
+                radius: 15,
+                backgroundColor: Color(sample.colorValue),
+                child: const Icon(
+                  Icons.graphic_eq,
+                  color: Colors.white,
+                  size: 18,
+                ),
               ),
-              trailing: IconButton(
-                icon: const Icon(Icons.delete_outline),
-                tooltip: 'Remove this voice sample',
-                onPressed: () => _removeSample(sample.id),
+              title: Text(sample.label),
+              subtitle: Text(
+                'Enrolled ${sample.createdAtUtc.toLocal().toString().split('.').first}',
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined),
+                    tooltip: 'Edit this voice',
+                    onPressed: () => _editSample(sample),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: 'Remove this voice',
+                    onPressed: () => _removeSample(sample.id),
+                  ),
+                ],
               ),
             ),
           const SizedBox(height: 4),
@@ -3329,12 +3938,13 @@ class _VoiceIdSectionState extends State<_VoiceIdSection> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.mic),
-            label: const Text('Add voice sample (last 5 seconds)'),
+            label: const Text('Add a voice from the last 5 seconds'),
           ),
           const SizedBox(height: 4),
           const Text(
-            'While recording, speak normally for a few seconds, then tap. '
-            'Three to five samples in different rooms give the best match.',
+            'While recording, have one person speak normally for a few seconds, '
+            'then add and name that voice. Recognition is best-effort and does '
+            'not by itself authenticate an account.',
             style: TextStyle(fontSize: 12),
           ),
           if (_status != null)
@@ -4809,6 +5419,12 @@ class _StatusSection extends StatelessWidget {
               backgroundColor: theme.colorScheme.surfaceContainerHighest,
             ),
           ),
+          const SizedBox(height: 12),
+          _LiveAudioHud(
+            levelDb: recorder.averageDb,
+            isRecording: recorder.isRecording,
+            voice: viewModel.voiceRecognition,
+          ),
           const SizedBox(height: 16),
           _RetentionBar(
             label: 'Local retention',
@@ -4927,6 +5543,196 @@ class _StatusSection extends StatelessWidget {
       ),
     );
   }
+}
+
+class _LiveAudioHud extends StatefulWidget {
+  const _LiveAudioHud({
+    required this.levelDb,
+    required this.isRecording,
+    required this.voice,
+  });
+
+  final double levelDb;
+  final bool isRecording;
+  final VoiceRecognitionSnapshot voice;
+
+  @override
+  State<_LiveAudioHud> createState() => _LiveAudioHudState();
+}
+
+class _LiveAudioHudState extends State<_LiveAudioHud> {
+  static const int _maxPoints = 72;
+  final List<_HudPoint> _points = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _appendPoint();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveAudioHud oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.levelDb != oldWidget.levelDb ||
+        widget.isRecording != oldWidget.isRecording ||
+        widget.voice.observedAtUtc != oldWidget.voice.observedAtUtc) {
+      _appendPoint();
+    }
+  }
+
+  void _appendPoint() {
+    final voice = widget.voice;
+    final color = voice.isFresh
+        ? Color(voice.colorValue ?? 0xFF66736F)
+        : const Color(0xFF7A8783);
+    _points.add(
+      _HudPoint(
+        level: widget.isRecording
+            ? ((widget.levelDb + 60) / 60).clamp(0.02, 1.0)
+            : 0.02,
+        color: color,
+      ),
+    );
+    if (_points.length > _maxPoints) {
+      _points.removeRange(0, _points.length - _maxPoints);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final voice = widget.voice;
+    final label = voice.isFresh
+        ? (voice.label ?? 'Unknown voice')
+        : widget.isRecording
+        ? 'Listening for a voice'
+        : 'Recorder stopped';
+    final confidence = voice.isFresh && voice.similarity != null
+        ? ' · ${(voice.similarity! * 100).round()}% match'
+        : '';
+    final color = voice.isFresh
+        ? Color(voice.colorValue ?? 0xFF66736F)
+        : theme.colorScheme.outline;
+    return Semantics(
+      container: true,
+      label: 'Live audio graph. $label$confidence.',
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text('Live audio', style: theme.textTheme.labelLarge),
+                const Spacer(),
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '$label$confidence',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(color: color),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 86,
+              width: double.infinity,
+              child: CustomPaint(
+                painter: _LiveAudioPainter(
+                  points: List.unmodifiable(_points),
+                  gridColor: theme.colorScheme.outlineVariant,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Peaks and valleys show recent microphone energy. Voice colors '
+              'are best-effort on-device matches; gray means unknown or not yet identified.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HudPoint {
+  const _HudPoint({required this.level, required this.color});
+
+  final double level;
+  final Color color;
+}
+
+class _LiveAudioPainter extends CustomPainter {
+  const _LiveAudioPainter({required this.points, required this.gridColor});
+
+  final List<_HudPoint> points;
+  final Color gridColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.height / 2;
+    final grid = Paint()
+      ..color = gridColor.withValues(alpha: 0.65)
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, center), Offset(size.width, center), grid);
+    canvas.drawLine(
+      Offset(0, size.height * 0.25),
+      Offset(size.width, size.height * 0.25),
+      grid..color = gridColor.withValues(alpha: 0.28),
+    );
+    canvas.drawLine(
+      Offset(0, size.height * 0.75),
+      Offset(size.width, size.height * 0.75),
+      grid,
+    );
+    if (points.isEmpty) {
+      return;
+    }
+    final spacing =
+        size.width /
+        (points.length.clamp(2, _LiveAudioHudState._maxPoints) - 1);
+    final barWidth = (spacing * 0.52).clamp(1.5, 5.0);
+    for (var index = 0; index < points.length; index += 1) {
+      final point = points[index];
+      final x = points.length == 1 ? size.width : index * spacing;
+      final halfHeight = (point.level * (center - 3)).clamp(2.0, center - 2);
+      canvas.drawLine(
+        Offset(x, center - halfHeight),
+        Offset(x, center + halfHeight),
+        Paint()
+          ..color = point.color
+          ..strokeWidth = barWidth
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiveAudioPainter oldDelegate) =>
+      oldDelegate.points.length != points.length ||
+      oldDelegate.points.lastOrNull?.level != points.lastOrNull?.level ||
+      oldDelegate.points.lastOrNull?.color != points.lastOrNull?.color ||
+      oldDelegate.gridColor != gridColor;
 }
 
 class _CaptureSection extends StatelessWidget {

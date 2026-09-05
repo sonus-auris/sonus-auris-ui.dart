@@ -18,6 +18,9 @@ class SessionReauthenticationDecision {
   bool get shouldWarn => !expired && message != null;
 }
 
+/// Applies Sonus Auris's 15-week session policy without extending the lifetime
+/// of an individual access-token JWT. JWTs remain short-lived and rotate via the
+/// refresh token; a complete sign-in creates a new 15-week session window.
 SessionReauthenticationDecision evaluateSessionReauthentication({
   required DateTime sessionStartedAtUtc,
   required int lastReminderCheckpoint,

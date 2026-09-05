@@ -214,6 +214,33 @@ jobs:
             --out-itf='.formal-artifacts/mbt/segment-lifecycle-{seq}.itf.json' \
             2>&1 | tee .formal-artifacts/mbt/quint-run.log
 
+      - name: Install Java for bounded verification
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Exhaustively check bounded executions with Apalache
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p .formal-artifacts/verify
+          set -o pipefail
+          npx --yes --package="$QUINT_PACKAGE" quint verify \
+            formal/segment_lifecycle.qnt \
+            --main=segment_lifecycle \
+            --max-steps=12 \
+            --invariant=segment_lifecycle_safety \
+            --out-itf='.formal-artifacts/verify/counterexample-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/verify/quint-verify.log
+          npx --yes --package="$QUINT_PACKAGE" quint verify \
+            formal/capture_lifecycle.qnt \
+            --main=capture_lifecycle \
+            --max-steps=12 \
+            --invariant=capture_lifecycle_safety \
+            --out-itf='.formal-artifacts/verify/capture-counterexample-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/verify/capture-quint-verify.log
+
       - name: Record verification inputs
         if: always()
         run: |
@@ -229,6 +256,9 @@ jobs:
               formal/fm.toml \
               formal/segment_lifecycle.qnt \
               formal/segment_lifecycle_test.qnt \
+              formal/capture_lifecycle.qnt \
+              formal/capture_lifecycle_test.qnt \
+              lib/src/app/capture_lifecycle_machine.dart \
               formal/retention_journal_model.py \
               formal/ci/quint_ci.py \
               formal/RETENTION_PROCEDURE.md
@@ -288,47 +318,29 @@ jobs:
         run: |
           mkdir -p .formal-artifacts/verify
           set -o pipefail
-          npx --yes --package="$QUINT_PACKAGE" quint verify \
-            formal/segment_lifecycle.qnt \
-            --main=segment_lifecycle \
-            --max-steps=12 \
-            --invariant=segment_lifecycle_safety \
-            --out-itf='.formal-artifacts/verify/counterexample-{seq}.itf.json' \
-            2>&1 | tee .formal-artifacts/verify/quint-verify.log
-          npx --yes --package="$QUINT_PACKAGE" quint verify \
-            formal/capture_lifecycle.qnt \
-            --main=capture_lifecycle \
-            --max-steps=12 \
-            --invariant=capture_lifecycle_safety \
-            --out-itf='.formal-artifacts/verify/capture-counterexample-{seq}.itf.json' \
-            2>&1 | tee .formal-artifacts/verify/capture-quint-verify.log
-
-      - name: Record verification inputs
-        if: always()
-        run: |
-          mkdir -p ".formal-artifacts/$MODEL"
-          {
-            printf 'commit=%s\n' "$GITHUB_SHA"
-            printf 'event=%s\n' "$GITHUB_EVENT_NAME"
-            printf 'runner_os=%s\n' "$RUNNER_OS"
-            printf 'node=' && node --version
-            printf 'quint_package=%s\n' "$QUINT_PACKAGE"
-            sha256sum \
-              formal/fm.toml \
+          failures=0
+          while IFS= read -r invariant; do
+            [ -n "$invariant" ] || continue
+            log=".formal-artifacts/verify/$invariant.log"
+            status=0
+            npx --yes --package="$QUINT_PACKAGE" quint verify \
               formal/segment_lifecycle.qnt \
-              formal/segment_lifecycle_test.qnt \
-              formal/capture_lifecycle.qnt \
-              formal/capture_lifecycle_test.qnt \
-              lib/src/app/capture_lifecycle_machine.dart \
-              formal/retention_journal_model.py \
-              formal/RETENTION_PROCEDURE.md
-          } > .formal-artifacts/provenance.txt
+              --main=segment_lifecycle \
+              --max-steps=12 \
+              --invariant="$invariant" \
+              --out-itf=".formal-artifacts/verify/$invariant-counterexample-{seq}.itf.json" \
+              2>&1 | tee "$log" || status=$?
+            python3 formal/ci/quint_ci.py assert-invariant \
+              --name "$invariant" --log "$log" --status "$status" || failures=$((failures + 1))
+          done < <(python3 formal/ci/quint_ci.py list \
+            --manifest "$MANIFEST" --key invariants --require-nonempty)
+          exit "$failures"
 
-      - name: Upload traces and provenance
+      - name: Upload counterexamples and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sonus-auris-encrypted-segment-lifecycle-verification
+          name: sonus-auris-segment-lifecycle-verification
           path: .formal-artifacts
           include-hidden-files: true
           if-no-files-found: warn
