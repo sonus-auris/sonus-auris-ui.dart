@@ -36,7 +36,6 @@ import '../models/sleep_cycle_profile.dart';
 import '../models/supabase_mfa.dart';
 import '../models/supabase_session.dart';
 import '../models/transfer_gate_status.dart';
-import '../models/voice_recognition_snapshot.dart';
 import '../services/background_capture_service.dart';
 import '../services/account_group_service.dart';
 import '../services/billing_service.dart';
@@ -65,6 +64,7 @@ import '../services/s3_storage_client.dart';
 import '../services/device_storage_info.dart';
 import '../services/segment_index.dart';
 import '../services/segment_recorder.dart';
+import '../services/segment_upload_state_machine.dart';
 import '../services/settings_store.dart';
 import '../services/sleep_sensor_service.dart';
 import '../services/sleep_signal_model.dart';
@@ -86,8 +86,6 @@ import '../services/voice/handlers/recording_command_handler.dart';
 import '../services/voice/voice_command_dispatcher.dart';
 import '../services/voice/voice_command_parser.dart';
 import '../services/voice_id/voice_profile_service.dart';
-import '../services/voice_id/voice_challenge_recorder.dart';
-import '../services/voice_id/voice_unlock_service.dart';
 import '../retention/local_retention_policy.dart';
 import '../platform/runtime_platform.dart';
 import 'authenticated_capture_policy.dart';
@@ -166,7 +164,6 @@ class AppController implements MfaGateController {
     LocalNotificationsService? localNotifications,
     ContextTriggerService? contextTriggerService,
     CollisionSensorService? collisionSensorService,
-    VoiceChallengeRecorder? voiceChallengeRecorder,
   }) {
     final effectiveSegmentIndex = segmentIndex ?? SegmentIndex();
     final effectiveDiagnostics = diagnosticLog ?? DiagnosticLog();
@@ -231,8 +228,6 @@ class AppController implements MfaGateController {
           ),
       localNotifications: notifications,
       collisionSensors: collisionSensorService ?? CollisionSensorService(),
-      voiceChallengeRecorder:
-          voiceChallengeRecorder ?? VoiceChallengeRecorder(),
       contextTriggers:
           contextTriggerService ??
           ContextTriggerService(
@@ -277,7 +272,6 @@ class AppController implements MfaGateController {
     required this._localNotifications,
     required this._contextTriggers,
     required this._collisionSensors,
-    required this._voiceChallengeRecorder,
   }) {
     _scheduler.onTransition = _onScheduleTransition;
     _contextTriggers.onTrigger = _onContextTrigger;
@@ -312,37 +306,27 @@ class AppController implements MfaGateController {
     // the UI look fully signed in between the first factor and mandatory MFA.
     // (combineLatest is at its max arity of 9 below).
     final messageAndDetections =
-        Rx.combineLatest5<
+        Rx.combineLatest4<
           String?,
           List<AcousticDetection>,
           ConsentRequest?,
           AccountStatus,
-          VoiceRecognitionSnapshot,
           ({
             String? message,
             List<AcousticDetection> detections,
             ConsentRequest? consentRequest,
             AccountStatus accountStatus,
-            VoiceRecognitionSnapshot voiceRecognition,
           })
         >(
           _message,
           _detectionsList,
           _consentRequest,
           _accountStatus,
-          _voiceRecognition,
-          (
-            message,
-            detections,
-            consentRequest,
-            accountStatus,
-            voiceRecognition,
-          ) => (
+          (message, detections, consentRequest, accountStatus) => (
             message: message,
             detections: detections,
             consentRequest: consentRequest,
             accountStatus: accountStatus,
-            voiceRecognition: voiceRecognition,
           ),
         );
     // Fold the init + starting flags into one slot (combineLatest is at its max
@@ -386,7 +370,6 @@ class AppController implements MfaGateController {
                 List<AcousticDetection> detections,
                 ConsentRequest? consentRequest,
                 AccountStatus accountStatus,
-                VoiceRecognitionSnapshot voiceRecognition,
               }),
               AppViewModel
             >(
@@ -426,7 +409,6 @@ class AppController implements MfaGateController {
                   detections: messageState.detections,
                   consentRequest: messageState.consentRequest,
                   accountStatus: messageState.accountStatus,
-                  voiceRecognition: messageState.voiceRecognition,
                 );
               },
             )
@@ -452,7 +434,6 @@ class AppController implements MfaGateController {
   final SupabaseDevicePresenceClient _devicePresenceClient;
   final AccountGroupService _accountGroupService;
   final RustDevicePresenceClient _rustDevicePresenceClient;
-  final VoiceChallengeRecorder _voiceChallengeRecorder;
 
   /// Owner-scoped registry of this account's installs in the Supabase `devices`
   /// table — the source the web/desktop console reads to list and control
@@ -474,11 +455,6 @@ class AppController implements MfaGateController {
   /// On-device "Knows your voice" store: up to five enrolled voice samples
   /// plus their FFT/MFCC fingerprints. Field so tests can swap in a fake.
   VoiceProfileService voiceProfiles = VoiceProfileService();
-
-  late final VoiceUnlockService voiceUnlock = VoiceUnlockService(
-    voiceProfiles: voiceProfiles,
-    speechClient: _onDeviceSpeechClient,
-  );
 
   /// Hands-free command pipeline (transcript → intent → recorder control),
   /// wired to this controller's transport and spoken back through TTS.
@@ -577,6 +553,16 @@ class AppController implements MfaGateController {
   final BehaviorSubject<CloudSecrets> _secrets = BehaviorSubject();
   final BehaviorSubject<List<RecordingSegment>> _segments =
       BehaviorSubject.seeded(const []);
+
+  /// Serialises every durable read-modify-write of the segment index.
+  ///
+  /// The index is a single JSON file rewritten in full by
+  /// [SegmentIndex.saveSegments]. Two flows that read it, suspend, and then
+  /// write it back lose whichever update landed in between - the upload drain,
+  /// segment closure, and retention all do exactly that. Every mutation now
+  /// runs inside [_withSegmentIndex], which re-reads the index *after* the
+  /// await instead of splicing into a pre-await snapshot.
+  Future<void> _segmentIndexMutex = Future<void>.value();
   final BehaviorSubject<bool> _isInitializing = BehaviorSubject.seeded(true);
 
   /// True while [startRecording] is in flight (permission prompts loading, mic
@@ -598,8 +584,6 @@ class AppController implements MfaGateController {
       BehaviorSubject.seeded(const []);
   final BehaviorSubject<ConsentRequest?> _consentRequest =
       BehaviorSubject.seeded(null);
-  final BehaviorSubject<VoiceRecognitionSnapshot> _voiceRecognition =
-      BehaviorSubject.seeded(const VoiceRecognitionSnapshot());
   final PublishSubject<void> _uploadRequests = PublishSubject();
 
   /// Newest-first rolling window of acoustic detections kept for the UI.
@@ -631,7 +615,6 @@ class AppController implements MfaGateController {
   static const int _maxAutoResumesPerMinute = 4;
   BackendUploadSession? _backendSession;
   String? _backendSessionKey;
-  String? _backendCaptureSessionId;
   final List<AudioTriggerEvent> _pendingAlertEvents = [];
   final List<ClientTelemetryEvent> _pendingTelemetry = [];
   Timer? _telemetryFlushTimer;
@@ -652,20 +635,6 @@ class AppController implements MfaGateController {
   final SpectralSidecar _spectralSidecar = SpectralSidecar();
 
   Stream<AppViewModel> get viewModels => _viewModels;
-
-  /// Every non-null user-facing result in emission order. The view model keeps
-  /// the newest value for the persistent inline banner, while this event stream
-  /// lets the UI queue SnackBars so a fast follow-up message cannot erase the
-  /// real error before a user sees it (especially in landscape).
-  Stream<String> get messageEvents => _message.stream
-      .where((message) => message != null && message.trim().isNotEmpty)
-      .cast<String>();
-
-  Stream<void> get captureNotificationTaps =>
-      _backgroundCaptureService.notificationTaps;
-
-  Future<bool> consumePendingCaptureNotificationTap() =>
-      _backgroundCaptureService.consumePendingNotificationTap();
 
   /// Account-level cloud state (pending MFA challenge, this device's revoked
   /// state, plan / device-limit gate). Kept out of [AppViewModel] because its
@@ -727,10 +696,6 @@ class AppController implements MfaGateController {
       },
     );
     _backgroundCaptureService.init();
-    if (!RuntimePlatform.isWeb) {
-      await voiceProfiles.load();
-      await voiceUnlock.initialize();
-    }
     final loadedConfig = await _settingsStore.loadConfig();
     _sleepCycleProfile = (await _settingsStore.loadSleepCycleProfile()).pruned(
       DateTime.now().toUtc(),
@@ -1123,7 +1088,6 @@ class AppController implements MfaGateController {
   }
 
   Future<void> saveConfig(AppConfig config) async {
-    final previousConfig = _config.valueOrNull;
     final deviceRetentionHours = config.deviceRetentionHours
         .clamp(1, LocalRetentionPolicy.maxPlaintextRetentionHours)
         .toInt();
@@ -1191,42 +1155,12 @@ class AppController implements MfaGateController {
       accountRequired: normalized.hasSupabaseAuthConfig,
       signedIn: _hasAuthenticatedCaptureSession(_secrets.valueOrNull),
     );
-    String? liveHandoffFailure;
-    if (previousConfig != null &&
-        _recorder.isRecording &&
-        _captureConfigSignature(previousConfig) !=
-            _captureConfigSignature(normalized)) {
-      try {
-        final handoff = await _recorder.reconfigure(normalized);
-        _backendSession = null;
-        _backendSessionKey = null;
-        _diagnostics.add(
-          'Recording configuration handoff ${handoff.handoffId}: '
-          '${handoff.fromCaptureSessionId} -> ${handoff.toCaptureSessionId}; '
-          'overlap ${handoff.overlap.inMilliseconds}ms.',
-        );
-        _message.add(
-          'Recording settings applied with ${handoff.overlap.inMilliseconds} ms of overlap and no intentional gap.',
-        );
-      } catch (error) {
-        _diagnostics.add('Live recording configuration handoff failed: $error');
-        liveHandoffFailure =
-            'Settings were saved, but the live recorder kept the previous capture settings because the parallel handoff failed: $error';
-        _message.add(liveHandoffFailure);
-      }
-    }
     final settingsSyncError = await _syncPortableSettingsToSupabase(normalized);
-    if (liveHandoffFailure == null) {
-      _message.add(
-        settingsSyncError == null
-            ? 'Settings saved.'
-            : 'Settings saved on this device. Account sync failed: $settingsSyncError',
-      );
-    } else if (settingsSyncError != null) {
-      _message.add(
-        '$liveHandoffFailure Account sync also failed: $settingsSyncError',
-      );
-    }
+    _message.add(
+      settingsSyncError == null
+          ? 'Settings saved.'
+          : 'Settings saved on this device. Account sync failed.',
+    );
     if (settingsSyncError != null) {
       _diagnostics.add(settingsSyncError);
     }
@@ -1420,38 +1354,6 @@ class AppController implements MfaGateController {
     _message.add('Cloud credentials saved.');
     await _ensureSupabaseReady();
     requestUploadDrain();
-  }
-
-  String _captureConfigSignature(AppConfig config) {
-    return jsonEncode({
-      'segmentMinutes': config.segmentMinutes,
-      'overlapSeconds': config.overlapSeconds,
-      'bitRate': config.bitRate,
-      'sampleRate': config.sampleRate,
-      'channels': config.channels,
-      'useCase': config.useCase,
-      'micSensitivity': config.micSensitivity,
-      'noiseTriggerSensitivity': config.noiseTriggerSensitivity,
-      'bassGainDb': config.bassGainDb,
-      'midGainDb': config.midGainDb,
-      'trebleGainDb': config.trebleGainDb,
-      'autoGain': config.autoGain,
-      'noiseSuppress': config.noiseSuppress,
-      'acousticAnalysisEnabled': config.acousticAnalysisEnabled,
-      'analysisActivationDb': config.analysisActivationDb,
-      'analysisSustainSeconds': config.analysisSustainSeconds,
-      'analysisHoldSeconds': config.analysisHoldSeconds,
-      'snoreDetectionEnabled': config.snoreDetectionEnabled,
-      'sleepAnalysisEnabled': config.sleepAnalysisEnabled,
-      'sleepCycleAlarmsEnabled': config.sleepCycleAlarmsEnabled,
-      'sleepCycleMinutesByIndex': config.sleepCycleMinutesByIndex,
-      'musicDetectionEnabled': config.musicDetectionEnabled,
-      'speechDetectionEnabled': config.speechDetectionEnabled,
-      'adaptiveQualityEnabled': config.adaptiveQualityEnabled,
-      'captureSampleRate': config.captureSampleRate,
-      'quietSampleRate': config.quietSampleRate,
-      'adaptiveLoudnessDb': config.adaptiveLoudnessDb,
-    });
   }
 
   Future<void> deleteAccount({required String confirmedEmail}) async {
@@ -2091,13 +1993,6 @@ class AppController implements MfaGateController {
       if (decision != _MfaGateDecision.authorized) {
         throw StateError(
           'Supabase did not issue an AAL2 session after verification.',
-        );
-      }
-      final recoveredVoiceUnlock = await voiceUnlock
-          .completeAccountRecoveryAfterFreshAal2();
-      if (recoveredVoiceUnlock) {
-        _message.add(
-          'Fresh email and two-factor verification completed. Voice unlock was reset.',
         );
       }
       if (completesSignIn) {
@@ -2963,9 +2858,6 @@ class AppController implements MfaGateController {
     }
   }
 
-  /// Returns true after a 15-week session has been invalidated. At weeks 5 and
-  /// 10, emits one visible reminder per checkpoint while short-lived JWTs keep
-  /// rotating normally in the background.
   Future<bool> _enforceSessionReauthenticationPolicy() async {
     final secrets = _secrets.valueOrNull;
     final startedAt = secrets?.supabaseSessionStartedAtUtc;
@@ -3642,8 +3534,7 @@ class AppController implements MfaGateController {
 
   /// Switches between the medium (voice) and high (music-grade) capture
   /// profiles, speaks a confirmation prompt, and — when capture is live —
-  /// hands capture to a parallel recorder so the new sample rate takes effect
-  /// without first closing the live stream.
+  /// restarts the mic stream so the new sample rate takes effect at once.
   Future<void> setHighQualityRecording(bool enabled) async {
     if (!_config.hasValue) {
       return;
@@ -3660,6 +3551,10 @@ class AppController implements MfaGateController {
           : 'Switching back to medium quality recording',
       force: true,
     );
+    if (_recorder.isRecording) {
+      // Re-open the stream at the new rate without an extra spoken cue.
+      await restartRecording(announce: false);
+    }
   }
 
   /// Convenience for a single toggle button.
@@ -3687,6 +3582,9 @@ class AppController implements MfaGateController {
       await saveConfig(current.copyWith(sampleRate: highQualitySampleRate));
     }
     await _feedback.ding();
+    if (_recorder.isRecording) {
+      await restartRecording(announce: false);
+    }
     _message.add(
       '${match.isSafeWord ? 'Safety word' : 'Keyword'} heard. '
       'High-quality recording is active for $minutes minutes.',
@@ -3713,6 +3611,9 @@ class AppController implements MfaGateController {
       return;
     }
     await saveConfig(current.copyWith(sampleRate: restoreRate));
+    if (_recorder.isRecording) {
+      await restartRecording(announce: false);
+    }
     _message.add('Phrase quality window ended; normal quality restored.');
   }
 
@@ -3809,31 +3710,6 @@ class AppController implements MfaGateController {
   Future<void> pausePlayback() => _playback.pause();
 
   Future<void> stopPlayback() => _playback.stop();
-
-  /// Play one segment on its own — what tapping a row in the clip list does.
-  Future<void> playSegment(RecordingSegment segment) async {
-    await _playback.playSegment(segment);
-  }
-
-  /// Scrub to a position on the stitched playback timeline.
-  Future<void> seekPlayback(Duration position) => _playback.seek(position);
-
-  /// Resume after a pause. Distinct from the `play*` methods, which each build
-  /// a new playlist.
-  Future<void> resumePlayback() => _playback.resume();
-
-  /// Segment id at [index] on the current playback timeline, or null when there
-  /// is no such entry — lets the clip list mark the row that is playing.
-  String? playbackSegmentIdAt(int? index) {
-    if (index == null) {
-      return null;
-    }
-    final entries = _playback.timeline.entries;
-    if (index < 0 || index >= entries.length) {
-      return null;
-    }
-    return entries[index].segmentId;
-  }
 
   Future<void> saveRangePermanently({
     required DateTime startedAtUtc,
@@ -4618,7 +4494,6 @@ class AppController implements MfaGateController {
       _collisionSensors.dispose(),
       _devicePresenceClient.dispose(),
       _rustDevicePresenceClient.dispose(),
-      _voiceChallengeRecorder.dispose(),
       _uploadRequests.close(),
       _recorder.dispose(),
       _playback.dispose(),
@@ -4634,12 +4509,10 @@ class AppController implements MfaGateController {
       _message.close(),
       _detectionsList.close(),
       _consentRequest.close(),
-      _voiceRecognition.close(),
       _accountStatus.close(),
       _accountDevices.close(),
       _devicePresence.close(),
       _accountGroup.close(),
-      _backgroundCaptureService.dispose(),
     ]);
 
     // 4. Diagnostics last: the teardowns above may still write to it.
@@ -4648,7 +4521,10 @@ class AppController implements MfaGateController {
 
   Future<void> _onSegmentClosed(RecordingSegment segment) async {
     final tagged = await _attachGeoTag(segment);
-    await _segmentIndex.upsertSegment(tagged);
+    // Serialised append. `SegmentIndex.upsertSegment` reads the index, awaits,
+    // and writes it back in full, so an upload commit landing in between used
+    // to drop this segment from the index entirely.
+    await _commitSegmentMutation(tagged.id, (current) => tagged);
     // Write the parallel FFT analysis track next to the audio (best-effort, off
     // the realtime capture path). Independent of the loudness-gated detector.
     if (_config.hasValue && _config.value.spectralSidecarEnabled) {
@@ -4853,15 +4729,29 @@ class AppController implements MfaGateController {
     _isUploading.add(true);
     try {
       for (final segment in pending) {
-        final localPath = segment.localPath;
+        if (segment.localPath == null) {
+          continue;
+        }
+        // Claim the segment through the upload state machine. `begin` runs
+        // inside the index critical section against the *current* durable row,
+        // so a segment retention removed or already claimed is skipped rather
+        // than resurrected, and the attempt carries a generation that only it
+        // may commit under.
+        RecordingSegment? claimed;
+        await _commitSegmentMutation(segment.id, (current) {
+          final begun = SegmentIndexCommit.beginAttempt(current);
+          claimed = begun;
+          return begun;
+        });
+        final uploading = claimed;
+        if (uploading == null) {
+          continue;
+        }
+        final localPath = uploading.localPath;
         if (localPath == null) {
           continue;
         }
-        var uploading = segment.copyWith(
-          uploadStatus: SegmentUploadStatus.uploading,
-          error: null,
-        );
-        await _replaceSegment(uploading);
+        final generation = uploading.activeUploadGeneration;
         late final UploadResult result;
         try {
           if (useBackend) {
@@ -4885,18 +4775,22 @@ class AppController implements MfaGateController {
         } catch (error) {
           result = UploadResult.failure('Upload failed: $error');
         }
-        final updated = result.isSuccess
-            ? uploading.copyWith(
-                uploadStatus: SegmentUploadStatus.uploaded,
-                remoteKey: result.remoteKey,
-                uploadedAtUtc: DateTime.now().toUtc(),
-                error: null,
-              )
-            : uploading.copyWith(
-                uploadStatus: SegmentUploadStatus.failed,
-                error: result.error,
-              );
-        await _replaceSegment(updated);
+        // Commit against the row as it is now, not against the pre-upload
+        // snapshot. `succeed`/`fail` return `current` unchanged when
+        // `generation` is no longer the active one - the attempt lost its
+        // authority to a retention deletion or a newer attempt - so a late
+        // result stutters instead of overwriting newer durable state.
+        final uploadedAtUtc = DateTime.now().toUtc();
+        await _commitSegmentMutation(
+          segment.id,
+          (current) => SegmentIndexCommit.commitResult(
+            current: current,
+            generation: generation,
+            remoteKey: result.remoteKey,
+            error: result.error,
+            uploadedAtUtc: uploadedAtUtc,
+          ),
+        );
       }
       _message.add(
         pending.isEmpty ? 'No pending uploads.' : 'Upload queue drained.',
@@ -4913,17 +4807,58 @@ class AppController implements MfaGateController {
     }
   }
 
-  Future<void> _replaceSegment(RecordingSegment segment) async {
-    final segments = [..._segments.value];
-    final index = segments.indexWhere((item) => item.id == segment.id);
-    if (index == -1) {
-      segments.add(segment);
-    } else {
-      segments[index] = segment;
-    }
-    segments.sort((a, b) => a.startedAtUtc.compareTo(b.startedAtUtc));
-    await _segmentIndex.saveSegments(segments);
-    _segments.add(segments);
+  /// Runs [action] with exclusive ownership of the segment index.
+  ///
+  /// Plain FIFO gate over the single index file. Callers must not nest.
+  Future<T> _withSegmentIndex<T>(Future<T> Function() action) {
+    final previous = _segmentIndexMutex;
+    final completer = Completer<T>();
+    _segmentIndexMutex = completer.future.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    previous.whenComplete(() {
+      unawaited(
+        action().then<void>(
+          completer.complete,
+          onError: (Object error, StackTrace stack) =>
+              completer.completeError(error, stack),
+        ),
+      );
+    });
+    return completer.future;
+  }
+
+  /// Serialised read-modify-write of one entry in the durable segment index.
+  ///
+  /// [mutate] receives the segment as it exists in the index *now* - the index
+  /// is re-read inside the critical section, so the commit can never splice
+  /// into a list snapshotted before an await and drop entries another flow
+  /// appended in the meantime. Returning null drops the commit, which is how a
+  /// result whose generation is no longer active stutters instead of
+  /// overwriting newer durable state.
+  Future<void> _commitSegmentMutation(
+    String segmentId,
+    RecordingSegment? Function(RecordingSegment? current) mutate,
+  ) {
+    return _withSegmentIndex(() async {
+      final segments = await _segmentIndex.loadSegments();
+      final next = SegmentIndexCommit.spliced(
+        current: segments,
+        segmentId: segmentId,
+        mutate: mutate,
+      );
+      if (next == null) {
+        _segments.add(segments);
+        return;
+      }
+      await _segmentIndex.saveSegments(next);
+      _segments.add(next);
+    });
+  }
+
+  Future<void> _replaceSegment(RecordingSegment segment) {
+    return _commitSegmentMutation(segment.id, (current) => segment);
   }
 
   Future<BackendUploadResult> _uploadViaBackend({
@@ -4933,19 +4868,13 @@ class AppController implements MfaGateController {
     required File file,
   }) async {
     var session = _backendSession;
-    if (_backendCaptureSessionId != segment.captureSessionId) {
-      session = null;
-      _backendSession = null;
-    }
     if (session == null || !session.isUsable) {
       session = await _backendClient.createUploadSession(
         config: config,
         secrets: secrets,
-        captureSessionId: segment.captureSessionId,
       );
       _backendSession = session;
       _backendSessionKey = _sessionKey(config, secrets);
-      _backendCaptureSessionId = segment.captureSessionId;
     }
     var result = await _backendClient.uploadSegment(
       config: config,
@@ -4958,11 +4887,9 @@ class AppController implements MfaGateController {
       session = await _backendClient.createUploadSession(
         config: config,
         secrets: secrets,
-        captureSessionId: segment.captureSessionId,
       );
       _backendSession = session;
       _backendSessionKey = _sessionKey(config, secrets);
-      _backendCaptureSessionId = segment.captureSessionId;
       result = await _backendClient.uploadSegment(
         config: config,
         secrets: secrets,
@@ -4974,7 +4901,6 @@ class AppController implements MfaGateController {
     if (result.session != null) {
       _backendSession = result.session;
       _backendSessionKey = _sessionKey(config, secrets);
-      _backendCaptureSessionId = segment.captureSessionId;
     }
     return result;
   }
@@ -5159,10 +5085,7 @@ class AppController implements MfaGateController {
         // more speech arrives, adaptive storage naturally returns to its quiet
         // profile after this short hold.
         _recorder.forceHighQualityFor(const Duration(minutes: 2));
-        if ((config.voiceIdEnabled ||
-                config.voiceCommandsEnabled ||
-                config.keywords.isNotEmpty ||
-                config.safeWords.isNotEmpty) &&
+        if ((config.keywords.isNotEmpty || config.safeWords.isNotEmpty) &&
             !_speechScanInFlight) {
           // Keyword/voice recognition is a sidecar. Never make the detection
           // path (let alone capture) wait on a native model or cloud request.
@@ -5316,36 +5239,6 @@ class AppController implements MfaGateController {
       return;
     }
     try {
-      // Speaker matching does not need a transcript and therefore stays fully
-      // local even when no on-device speech model is installed. Publish only a
-      // short-lived label/color snapshot for the HUD; never log fingerprints.
-      VoiceMatch? speakerMatch;
-      if (config.voiceIdEnabled) {
-        speakerMatch = await voiceProfiles.match(
-          mono: pcm16BytesToMonoDoubles(clip.bytes, clip.channels),
-          sampleRate: clip.sampleRate,
-        );
-        _voiceRecognition.add(
-          speakerMatch != null && speakerMatch.isMatch
-              ? VoiceRecognitionSnapshot(
-                  label: speakerMatch.label ?? 'Enrolled voice',
-                  colorValue: speakerMatch.colorValue,
-                  similarity: speakerMatch.similarity,
-                  observedAtUtc: DateTime.now().toUtc(),
-                  isKnown: true,
-                )
-              : VoiceRecognitionSnapshot.unknown(
-                  similarity: speakerMatch?.similarity,
-                  observedAtUtc: DateTime.now().toUtc(),
-                ),
-        );
-      }
-
-      if (!config.voiceCommandsEnabled &&
-          config.keywords.isEmpty &&
-          config.safeWords.isEmpty) {
-        return;
-      }
       String? transcript;
       // 1) On-device transcription — the default. Audio never leaves the phone.
       if (await _onDeviceSpeechClient.isAvailable()) {
@@ -5368,6 +5261,16 @@ class AppController implements MfaGateController {
       }
       if (transcript == null) {
         return;
+      }
+      // "Knows your voice": one fingerprint match of this window serves both
+      // the command gate and detection annotation. Null when disabled, nothing
+      // is enrolled, or the window holds too little speech to judge.
+      VoiceMatch? speakerMatch;
+      if (config.voiceIdEnabled) {
+        speakerMatch = await voiceProfiles.match(
+          mono: pcm16BytesToMonoDoubles(clip.bytes, clip.channels),
+          sampleRate: clip.sampleRate,
+        );
       }
       await _maybeHandleVoiceCommand(config, transcript, speakerMatch);
       final match = _speechToTextClient.matchKeyword(config, transcript);
@@ -5472,7 +5375,7 @@ class AppController implements MfaGateController {
 
   /// Enrolls the last few seconds of live audio as a "Knows your voice"
   /// sample. Returns a user-facing status/error message.
-  Future<String> enrollVoiceSample({String? label, int? colorValue}) async {
+  Future<String> enrollVoiceSample() async {
     final clip = _recorder.recentAudio(window: const Duration(seconds: 5));
     if (clip == null) {
       return 'Start recording, speak normally for a few seconds, then add '
@@ -5481,8 +5384,6 @@ class AppController implements MfaGateController {
     final result = await voiceProfiles.enroll(
       mono: pcm16BytesToMonoDoubles(clip.bytes, clip.channels),
       sampleRate: clip.sampleRate,
-      label: label,
-      colorValue: colorValue,
     );
     if (result.error != null) {
       return result.error!;
@@ -5492,116 +5393,6 @@ class AppController implements MfaGateController {
   }
 
   Future<void> removeVoiceSample(String id) => voiceProfiles.removeSample(id);
-
-  Future<void> renameVoiceSample(String id, String label) =>
-      voiceProfiles.renameSample(id, label);
-
-  Future<void> updateVoiceSampleColor(String id, int colorValue) =>
-      voiceProfiles.updateColor(id, colorValue);
-
-  ValueListenable<VoiceUnlockSnapshot> get voiceUnlockState =>
-      voiceUnlock.state;
-
-  Future<String> enrollVoiceUnlock({
-    required String passphrase,
-    required String voiceLabel,
-  }) async {
-    final secrets = _secrets.valueOrNull;
-    if (secrets == null ||
-        !supabaseJwtIsPasswordlessAal2(secrets.supabaseAccessToken)) {
-      const error =
-          'Complete email sign-in and verified two-factor authentication before enrolling voice unlock.';
-      _message.add(error);
-      return error;
-    }
-    if (voiceUnlock.state.value.enabled) {
-      const error =
-          'Voice unlock is already enrolled. Disable it before enrolling a replacement.';
-      _message.add(error);
-      return error;
-    }
-    _message.add(
-      'Listening for 8 seconds. Say only the private passphrase you entered.',
-    );
-    try {
-      final clip = await _captureVoiceChallengeClip();
-      final result = await voiceUnlock.enroll(
-        passphrase: passphrase,
-        pcm16: clip.bytes,
-        sampleRate: clip.sampleRate,
-        channels: clip.channels,
-        voiceLabel: voiceLabel,
-      );
-      _message.add(result);
-      return result;
-    } catch (error) {
-      final message = 'Voice-unlock enrollment failed: $error';
-      _message.add(message);
-      return message;
-    }
-  }
-
-  Future<String> verifyVoiceUnlock() async {
-    _message.add(
-      'Listening for 8 seconds. Say your private passphrase, then the three displayed challenge words.',
-    );
-    try {
-      final clip = await _captureVoiceChallengeClip();
-      final result = await voiceUnlock.verify(
-        pcm16: clip.bytes,
-        sampleRate: clip.sampleRate,
-        channels: clip.channels,
-      );
-      _message.add(result);
-      return result;
-    } catch (error) {
-      final message = 'Voice unlock failed: $error';
-      _message.add(message);
-      return message;
-    }
-  }
-
-  Future<VoiceChallengeClip> _captureVoiceChallengeClip() async {
-    const duration = Duration(seconds: 8);
-    if (_recorder.isRecording) {
-      await Future<void>.delayed(duration);
-      final recent = _recorder.recentAudio(window: duration);
-      if (recent == null || recent.bytes.isEmpty) {
-        throw StateError(
-          'The rolling recorder did not provide a recent voice clip.',
-        );
-      }
-      return VoiceChallengeClip(
-        bytes: recent.bytes,
-        sampleRate: recent.sampleRate,
-        channels: recent.channels,
-      );
-    }
-    return _voiceChallengeRecorder.capture(duration: duration);
-  }
-
-  Future<String> disableVoiceUnlock() async {
-    final secrets = _secrets.valueOrNull;
-    if (secrets == null ||
-        !supabaseJwtIsPasswordlessAal2(secrets.supabaseAccessToken)) {
-      const error =
-          'A verified AAL2 account session is required to disable voice unlock.';
-      _message.add(error);
-      return error;
-    }
-    await voiceUnlock.disable();
-    const message = 'Voice unlock is disabled.';
-    _message.add(message);
-    return message;
-  }
-
-  Future<void> recoverVoiceUnlockWithAccount() async {
-    await voiceUnlock.beginAccountRecovery();
-    await signOutSupabase();
-    _message.add(
-      'Sign in again with an email code and verified second factor to reset voice unlock.',
-    );
-  }
 
   void _appendDetection(AcousticDetection detection) {
     if (_detectionsList.isClosed) {
@@ -5778,9 +5569,33 @@ class AppController implements MfaGateController {
     }
     final config = _config.value;
     final now = DateTime.now().toUtc();
+    await _withSegmentIndex(() async {
+      await _enforceRetentionLocked(config, now);
+    });
+  }
+
+  /// Retention body. Runs inside [_withSegmentIndex] so its own load/modify/
+  /// save passes cannot interleave with an upload or closure commit.
+  Future<void> _enforceRetentionLocked(AppConfig config, DateTime now) async {
+    final deviceCutoffUtc = now.subtract(
+      Duration(hours: config.deviceRetentionHours),
+    );
+    // Revoke in-flight upload authority BEFORE local deletion becomes durable:
+    // a PUT that is already on the wire for one of these segments must not be
+    // allowed to write `uploaded` (and a localPath) back over the tombstone.
+    final loaded = await _segmentIndex.loadSegments();
+    final revoked = SegmentIndexCommit.invalidateAll(
+      segments: loaded,
+      isBeingDeleted: (segment) =>
+          segment.isLocal && !segment.endedAtUtc.isAfter(deviceCutoffUtc),
+    );
+    final invalidated = revoked ?? loaded;
+    if (revoked != null) {
+      await _segmentIndex.saveSegments(revoked);
+    }
     var segments = await _segmentIndex.enforceDeviceRetention(
-      segments: await _segmentIndex.loadSegments(),
-      cutoffUtc: now.subtract(Duration(hours: config.deviceRetentionHours)),
+      segments: invalidated,
+      cutoffUtc: deviceCutoffUtc,
     );
     // "Space permitting": within the retention window, still yield local disk
     // back to the OS before the device runs out, oldest uploaded/saved first.
@@ -5789,6 +5604,16 @@ class AppController implements MfaGateController {
       minFreeBytes: minFreeDiskBytes,
       freeBytes: deviceStorageInfo.freeBytes,
     );
+    // The free-space floor deletes plaintext on its own schedule; anything it
+    // unlinked must lose its upload authority too.
+    final swept = SegmentIndexCommit.invalidateAll(
+      segments: segments,
+      isBeingDeleted: (segment) => !segment.isLocal,
+    );
+    if (swept != null) {
+      segments = swept;
+      await _segmentIndex.saveSegments(segments);
+    }
     if (!_backendClient.canUseBackend(config, _secrets.value) &&
         config.cloudProvider == CloudProvider.s3 &&
         config.s3TargetReady &&
