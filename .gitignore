@@ -60,3 +60,9 @@ app.*.map.json
 .env.*
 !.env.example
 .direnv/
+
+# Repository-local temporary data and authorized Git worktrees
+tmp
+temp
+tmp/worktrees
+temp/worktrees
