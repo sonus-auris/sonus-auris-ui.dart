@@ -60,3 +60,7 @@ app.*.map.json
 .env.*
 !.env.example
 .direnv/
+
+# Local temporary directories and Git worktrees (DEN-3956).
+tmp/
+temp/
