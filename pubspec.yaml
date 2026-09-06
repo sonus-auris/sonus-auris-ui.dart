@@ -22,15 +22,13 @@ environment:
   sdk: ^3.12.1
 
 # Dependencies specify other packages that your package needs in order to work.
-# To automatically upgrade your dependency constraints to the latest versions,
-# use `flutter pub upgrade --major-versions`. Pin carefully for release builds.
+# To automatically upgrade your dependency constraints to the latest versions, use `flutter pub upgrade --major-versions`. Pin carefully for release builds.
 dependencies:
   flutter:
     sdk: flutter
   sonus_auris_interfaces:
     path: packages/sonus_auris_interfaces
-  # Installed and integrity-pinned by zed-pkg; Pub only resolves the
-  # materialized Dart target from the repository-local Zed dependency tree.
+  # Installed and integrity-pinned by zed-pkg; Pub only resolves the materialized Dart target from the repository-local Zed dependency tree.
   oresoftware_next_loggers:
     path: zed_modules/oresoftware/next-loggers-dart
   cupertino_icons: ^1.0.8
@@ -40,8 +38,7 @@ dependencies:
   path_provider: ^2.1.5
   # Native desktop save dialogs for explicit user-controlled local exports.
   file_selector: ^1.1.0
-  # 12.x retains compatibility with launch_at_startup's win32 5.x graph while
-  # providing the current SharePlus/ShareParams API on mobile and desktop.
+  # 12.x retains compatibility with launch_at_startup's win32 5.x graph while providing the current SharePlus/ShareParams API on mobile and desktop.
   share_plus: ^12.0.2
   shared_preferences: ^2.5.5
   flutter_secure_storage: ^10.3.1
@@ -49,8 +46,7 @@ dependencies:
   http: ^1.6.0
   # Receives passwordless Supabase callbacks on mobile and desktop platforms.
   app_links: ^7.2.1
-  # Authenticated Supabase Realtime broadcasts for low-latency client
-  # observability. Durable delivery remains the idempotent REST outbox.
+  # Authenticated Supabase Realtime broadcasts for low-latency client observability. Durable delivery remains the idempotent REST outbox.
   web_socket_channel: ^3.0.3
   web: ^1.1.1
   crypto: ^3.0.7
@@ -68,11 +64,9 @@ dependencies:
   in_app_purchase: ^3.3.0
   # Renders the otpauth:// provisioning QR for authenticator (TOTP) enrollment.
   qr_flutter: ^4.1.0
-  # Desktop launch-at-login (macOS/Windows/Linux) so the desktop build runs at
-  # startup. No-op on mobile.
+  # Desktop launch-at-login (macOS/Windows/Linux) so the desktop build runs at startup. No-op on mobile.
   launch_at_startup: ^0.5.1
-  # Keep desktop capture alive when its window is closed and expose an explicit
-  # system-tray Open/Quit control for true background mode.
+  # Keep desktop capture alive when its window is closed and expose an explicit system-tray Open/Quit control for true background mode.
   window_manager: ^0.5.2
   tray_manager: ^0.5.3
   uuid: ^4.5.3
@@ -84,11 +78,9 @@ dependencies:
   battery_plus: ^6.2.1
   connectivity_plus: ^6.1.0
   fftea: ^1.5.0+1
-  # On-device TFLite inference for recognition models (bird ID via Perch).
-  # Models are NOT bundled — downloaded on demand (see services/recognition/).
+  # On-device TFLite inference for recognition models (bird ID via Perch). Models are NOT bundled — downloaded on demand (see services/recognition/).
   tflite_flutter: ^0.11.0
-  # Scheduled recording: exact OS alarms (Android) fire at window barriers even
-  # when the app is killed; a background isolate toggles the capture service.
+  # Scheduled recording: exact OS alarms (Android) fire at window barriers even when the app is killed; a background isolate toggles the capture service.
   android_alarm_manager_plus: ^4.0.4
   # iOS schedule reminders/relaunch affordances.
   flutter_local_notifications: ^18.0.1
@@ -118,3 +110,4 @@ flutter:
   assets:
     - macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_32.png
     - windows/runner/resources/app_icon.ico
+    - assets/legal/
