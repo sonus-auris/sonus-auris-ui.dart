@@ -14,6 +14,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
+python3 scripts/check_legal_assets.py --release
+
 if [[ ! -f android/key.properties ]]; then
   echo "android/key.properties is missing; refusing to create an unsigned or debug-signed release APK." >&2
   echo "Run scripts/release/android-generate-keystore.sh first." >&2
