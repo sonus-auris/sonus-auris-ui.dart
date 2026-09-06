@@ -1,0 +1,359 @@
+{
+  "#meta": {
+    "description": "randomised exploration",
+    "format": "ITF",
+    "format-description": "https://apalache.informal.systems/docs/adr/015adr-trace.html",
+    "model": "playback-session-v1",
+    "name": "random_000",
+    "source": "formal/playback_trace_generator.py",
+    "varTypes": {
+      "error": "Str | None",
+      "generation": "Int",
+      "pendingSeek": "Int | None",
+      "phase": "Str",
+      "position": "Int",
+      "requestKind": "Str | None",
+      "requestSegmentId": "Str | None",
+      "seekToken": "Int",
+      "timelineId": "Str",
+      "timelineLength": "Int",
+      "timelineTotal": "Int"
+    }
+  },
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "error": null,
+      "generation": 0,
+      "mbt::actionTaken": "init",
+      "mbt::nondetPicks": {},
+      "pendingSeek": null,
+      "phase": "idle",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": null,
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "effects": [],
+      "error": null,
+      "generation": 0,
+      "mbt::actionTaken": "load_succeeded",
+      "mbt::nondetPicks": {
+        "generation": 0,
+        "timelineId": "empty"
+      },
+      "pendingSeek": null,
+      "phase": "idle",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": null,
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "effects": [],
+      "error": null,
+      "generation": 0,
+      "mbt::actionTaken": "play",
+      "mbt::nondetPicks": {},
+      "pendingSeek": null,
+      "phase": "idle",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": null,
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": null,
+          "name": "load",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "request_segment",
+      "mbt::nondetPicks": {
+        "segmentId": "s1"
+      },
+      "pendingSeek": null,
+      "phase": "loading",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "segment",
+      "requestSegmentId": "s1",
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 4
+      },
+      "effects": [],
+      "error": null,
+      "generation": 1,
+      "mbt::actionTaken": "position_reported",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "position": {
+          "#bigint": "155000000"
+        }
+      },
+      "pendingSeek": null,
+      "phase": "loading",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "segment",
+      "requestSegmentId": "s1",
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 5
+      },
+      "effects": [
+        {
+          "generation": 1,
+          "index": null,
+          "name": "stop",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": "No local audio in that range.",
+      "generation": 1,
+      "mbt::actionTaken": "load_succeeded",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "timelineId": "empty"
+      },
+      "pendingSeek": null,
+      "phase": "failed",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "segment",
+      "requestSegmentId": "s1",
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 6
+      },
+      "effects": [],
+      "error": "No local audio in that range.",
+      "generation": 1,
+      "mbt::actionTaken": "transport_changed",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "playing": false
+      },
+      "pendingSeek": null,
+      "phase": "failed",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "segment",
+      "requestSegmentId": "s1",
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 7
+      },
+      "effects": [
+        {
+          "generation": 2,
+          "index": null,
+          "name": "load",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": null,
+      "generation": 2,
+      "mbt::actionTaken": "request_window",
+      "mbt::nondetPicks": {},
+      "pendingSeek": null,
+      "phase": "loading",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 8
+      },
+      "effects": [],
+      "error": null,
+      "generation": 2,
+      "mbt::actionTaken": "position_reported",
+      "mbt::nondetPicks": {
+        "generation": 1,
+        "position": {
+          "#bigint": "160000000"
+        }
+      },
+      "pendingSeek": null,
+      "phase": "loading",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 9
+      },
+      "effects": [
+        {
+          "generation": 3,
+          "index": null,
+          "name": "load",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": null,
+      "generation": 3,
+      "mbt::actionTaken": "request_window",
+      "mbt::nondetPicks": {},
+      "pendingSeek": null,
+      "phase": "loading",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 10
+      },
+      "effects": [
+        {
+          "generation": 3,
+          "index": null,
+          "name": "stop",
+          "offset": null,
+          "position": null,
+          "token": 0
+        }
+      ],
+      "error": "synthetic failure",
+      "generation": 3,
+      "mbt::actionTaken": "load_failed",
+      "mbt::nondetPicks": {
+        "generation": 3,
+        "message": "synthetic failure"
+      },
+      "pendingSeek": null,
+      "phase": "failed",
+      "position": {
+        "#bigint": "0"
+      },
+      "requestKind": "window",
+      "requestSegmentId": null,
+      "seekToken": 0,
+      "timelineId": "empty",
+      "timelineLength": 0,
+      "timelineTotal": {
+        "#bigint": "0"
+      }
+    }
+  ],
+  "vars": [
+    "phase",
+    "generation",
+    "position",
+    "pendingSeek",
+    "seekToken",
+    "error",
+    "timelineId",
+    "timelineTotal",
+    "timelineLength",
+    "requestKind",
+    "requestSegmentId"
+  ]
+}
