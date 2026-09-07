@@ -51,17 +51,20 @@ void main() {
 
       expect(gate.evaluate('hey sonus, stop recording').accepted, isTrue);
       final replay = gate.evaluate('hey sonus stop recording');
-      final distinct = gate.evaluate('hey sonus, confirm recording');
 
       expect(replay.accepted, isFalse);
       expect(
         replay.rejectionReason,
         WakePhraseRejectionReason.duplicateCommand,
       );
-      expect(distinct.accepted, isTrue);
 
       now = now.add(const Duration(seconds: 3));
       expect(gate.evaluate('hey sonus, stop recording').accepted, isTrue);
+      expect(
+        gate.evaluate('hey sonus, confirm recording').accepted,
+        isTrue,
+        reason: 'A distinct command must not be blocked by the replay window.',
+      );
     });
 
     test('allows a bare response only for an established follow-up turn', () {
@@ -170,7 +173,7 @@ void main() {
       expect(stopCalls, 1);
     });
 
-    test('keeps the bounded bare follow-up for pause duration', () async {
+    test('bare follow-up accepts only the requested duration slot', () async {
       var recording = true;
       Duration? pausedFor;
       final dispatcher = VoiceCommandDispatcher(
@@ -192,6 +195,17 @@ void main() {
       );
       expect(question.spokenResponse, contains('how long'));
       expect(dispatcher.hasPendingFollowUp, isTrue);
+
+      final ambient = await dispatcher.dispatch('stop recording');
+      expect(ambient.success, isFalse);
+      expect(ambient.spokenResponse, isEmpty);
+      expect(recording, isTrue);
+      expect(pausedFor, isNull);
+      expect(
+        dispatcher.hasPendingFollowUp,
+        isTrue,
+        reason: 'Rejected ambient speech must not cancel the requested answer.',
+      );
 
       final answer = await dispatcher.dispatch('ten minutes');
       expect(answer.success, isTrue);
