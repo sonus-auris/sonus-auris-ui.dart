@@ -41,22 +41,23 @@ signing access.
   client build.
 - [ ] In the selected Supabase project, set both the **Confirm signup** and
   **Magic Link / OTP** email templates to display only `{{ .Token }}` as the
-  six-digit sign-in code. Neither template may render `{{ .ConfirmationURL }}`,
+  sign-in code. Neither template may render `{{ .ConfirmationURL }}`,
   `{{ .TokenHash }}`, or another clickable authentication URL. Retain the
   client callback handler only for already-issued legacy PKCE links. Apply
   `20260729010000_mandatory_mfa.sql`, enable TOTP and/or phone MFA, then prove
   that AAL1 is denied and AAL2 succeeds against the hosted project.
-  - **Required invariant: Auth → Email OTP length must be `6`.** The client
-    rejects any other length: `supabase_auth_form.dart` requires
-    `code.length == 6` and the input field caps at six characters. The project
-    was configured for 8 on August 8, 2026, which silently blocked *every*
-    sign-in — the emailed code simply never validated, with no server-side
-    error to notice. Corrected to 6 the same day via the Management API
-    (`PATCH /v1/projects/<ref>/config/auth {"mailer_otp_length":6}`); note that
-    only an account-scoped Management PAT (`sbp_…`) can read or set this, so the
-    service-role and publishable keys give no visibility into it. Re-check this
-    value after any project restore or auth reconfiguration, or change the app
-    to accept the configured length instead (DEN-3126).
+  - **Production default: Auth → Email OTP length remains `6` unless an intentional,
+    tested migration changes it.** Supabase supports lengths from 6 through 10,
+    and the Flutter client now accepts that full supported range as a safety
+    guard while keeping length-neutral copy. The project was configured for 8
+    on August 8, 2026 while the client accepted exactly 6, which silently
+    blocked every sign-in. Corrected to 6 the same day via the Management API
+    (`PATCH /v1/projects/<ref>/config/auth {"mailer_otp_length":6}`). Only an
+    account-scoped Management PAT (`sbp_…`) can read or set this; service-role
+    and publishable keys provide no visibility. Re-check the emitted code and
+    configured length after any project restore or auth reconfiguration, and
+    exercise both the configured length and the 6–10 client guard in release
+    tests (DEN-3126).
   - AAL2 was proven end to end against the hosted project on August 8, 2026:
     six-digit email OTP → MFA gate → TOTP enrollment → verification →
     `aal2` with `amr` `[totp, otp]`, confirmed in-app and server-side
