@@ -9,6 +9,7 @@ import 'intent_resolver.dart';
 import 'voice_command_handler.dart';
 import 'voice_command_parser.dart';
 import 'voice_limits.dart';
+import 'wake_phrase_gate.dart';
 
 /// Speaks short confirmation phrases back to the user. The app already has
 /// `RecordingFeedback.say` (flutter_tts) — adapt it to this typedef when wiring
@@ -30,6 +31,7 @@ class VoiceCommandDispatcher {
     required this._resolver,
     required this._registry,
     required this._timerHandlers,
+    required this._wakePhraseGate,
     this._speak,
     this._minConfidence = 0.5,
   });
@@ -45,6 +47,11 @@ class VoiceCommandDispatcher {
   /// [recorderControl] wires the recording-control intents to the real engine;
   /// when omitted those intents remain unavailable. [additionalHandlers] wires
   /// real platform/app executors for the other recognized intents.
+  ///
+  /// [wakePhraseGate] can explicitly enable or disable passive-listening
+  /// protection. When omitted, the full hands-free configuration (both recorder
+  /// control and spoken feedback) automatically uses [WakePhraseGate]'s safe
+  /// defaults. Direct/manual dispatcher users remain backwards compatible.
   factory VoiceCommandDispatcher({
     IntentResolver? resolver,
     NoteSink? noteSink,
@@ -52,6 +59,7 @@ class VoiceCommandDispatcher {
     Iterable<VoiceCommandHandler> additionalHandlers = const [],
     void Function(VoiceTimer timer)? onTimerElapsed,
     SpeakCallback? speak,
+    WakePhraseGate? wakePhraseGate,
     double minConfidence = 0.5,
   }) {
     final timerHandler = TimerCommandHandler(
@@ -81,10 +89,17 @@ class VoiceCommandDispatcher {
       }
     }
 
+    final effectiveWakePhraseGate =
+        wakePhraseGate ??
+        (recorderControl != null && speak != null
+            ? WakePhraseGate()
+            : WakePhraseGate.disabled());
+
     return VoiceCommandDispatcher._(
       resolver: resolver ?? const RuleBasedIntentResolver(),
       registry: registry,
       timerHandlers: [timerHandler],
+      wakePhraseGate: effectiveWakePhraseGate,
       speak: speak,
       minConfidence: minConfidence,
     );
@@ -93,6 +108,7 @@ class VoiceCommandDispatcher {
   final IntentResolver _resolver;
   final Map<VoiceIntent, VoiceCommandHandler> _registry;
   final List<TimerCommandHandler> _timerHandlers;
+  final WakePhraseGate _wakePhraseGate;
   final SpeakCallback? _speak;
   final double _minConfidence;
 
@@ -109,12 +125,15 @@ class VoiceCommandDispatcher {
   static const Duration followUpWindow = Duration(seconds: 30);
 
   /// True while the previous command's follow-up question ("for how long?")
-  /// is still answerable. Callers that gate dispatch on a wake word should
-  /// let a bare answer through while this is set.
+  /// is still answerable. A bare answer is accepted only during this bounded
+  /// window; otherwise the wake phrase is required again.
   bool get hasPendingFollowUp =>
       _pendingCommand != null &&
       _pendingExpiresAt != null &&
       DateTime.now().isBefore(_pendingExpiresAt!);
+
+  /// Whether ambient transcripts must pass the local wake-phrase boundary.
+  bool get requiresWakePhrase => _wakePhraseGate.enabled;
 
   /// Stream of executed command results, for a command log / toast UI.
   ValueStream<VoiceCommandResult> get results => _results.stream;
@@ -123,18 +142,41 @@ class VoiceCommandDispatcher {
   List<VoiceTimer> get activeTimers =>
       _timerHandlers.expand((h) => h.activeTimers).toList(growable: false);
 
-  /// Parse + execute a raw transcript end-to-end. The returned result is also
-  /// pushed onto [results] and (best-effort) spoken aloud.
+  /// Gate + parse + execute a raw transcript end-to-end. The returned executed
+  /// result is also pushed onto [results] and (best-effort) spoken aloud.
   ///
-  /// When the previous result asked a follow-up question (missing slot), this
-  /// first tries to read the utterance as that answer — "pause recording" →
-  /// "for how long?" → "ten minutes" completes the original command. A reply
-  /// that doesn't answer falls through to normal parsing, so "never mind, stop
-  /// recording" still works mid-dialogue.
+  /// Ambient speech rejected by the wake gate is returned silently, is not
+  /// published, and carries no transcript. When the previous result asked a
+  /// follow-up question (missing slot), a bare answer is accepted only while
+  /// [hasPendingFollowUp] is live — "pause recording" → "for how long?" →
+  /// "ten minutes" completes the original command.
   Future<VoiceCommandResult> dispatch(String transcript) async {
+    final gateDecision = _wakePhraseGate.evaluate(
+      transcript,
+      allowBareFollowUp: hasPendingFollowUp,
+    );
+    if (!gateDecision.accepted) {
+      return VoiceCommandResult(
+        command: const VoiceCommand(
+          intent: VoiceIntent.unknown,
+          transcript: '',
+          confidence: 0,
+        ),
+        handled: false,
+        success: false,
+        spokenResponse: '',
+        data: {
+          'wakePhraseAccepted': false,
+          if (gateDecision.rejectionReason != null)
+            'wakePhraseRejection': gateDecision.rejectionReason!.name,
+        },
+      );
+    }
+
+    final commandText = gateDecision.commandText;
     final pending = _takePendingFollowUp();
     if (pending != null) {
-      final seconds = VoiceCommandParser.spokenDurationSeconds(transcript);
+      final seconds = VoiceCommandParser.spokenDurationSeconds(commandText);
       if (seconds != null) {
         return dispatchCommand(
           pending.command.copyWith(
@@ -143,7 +185,7 @@ class VoiceCommandDispatcher {
         );
       }
     }
-    final command = await _resolver.resolve(transcript);
+    final command = await _resolver.resolve(commandText);
     return dispatchCommand(command);
   }
 
