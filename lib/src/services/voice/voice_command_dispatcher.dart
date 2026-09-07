@@ -32,6 +32,7 @@ class VoiceCommandDispatcher {
     required this._registry,
     required this._timerHandlers,
     required this._wakePhraseGate,
+    required this._now,
     this._speak,
     this._minConfidence = 0.5,
   });
@@ -52,6 +53,8 @@ class VoiceCommandDispatcher {
   /// protection. When omitted, the full hands-free configuration (both recorder
   /// control and spoken feedback) automatically uses [WakePhraseGate]'s safe
   /// defaults. Direct/manual dispatcher users remain backwards compatible.
+  /// [now] exists for deterministic time-boundary tests and defaults to the
+  /// platform clock. A backwards clock invalidates bare follow-up authority.
   factory VoiceCommandDispatcher({
     IntentResolver? resolver,
     NoteSink? noteSink,
@@ -60,6 +63,7 @@ class VoiceCommandDispatcher {
     void Function(VoiceTimer timer)? onTimerElapsed,
     SpeakCallback? speak,
     WakePhraseGate? wakePhraseGate,
+    DateTime Function()? now,
     double minConfidence = 0.5,
   }) {
     final timerHandler = TimerCommandHandler(
@@ -89,10 +93,11 @@ class VoiceCommandDispatcher {
       }
     }
 
+    final effectiveNow = now ?? DateTime.now;
     final effectiveWakePhraseGate =
         wakePhraseGate ??
         (recorderControl != null && speak != null
-            ? WakePhraseGate()
+            ? WakePhraseGate(now: effectiveNow)
             : WakePhraseGate.disabled());
 
     return VoiceCommandDispatcher._(
@@ -100,6 +105,7 @@ class VoiceCommandDispatcher {
       registry: registry,
       timerHandlers: [timerHandler],
       wakePhraseGate: effectiveWakePhraseGate,
+      now: effectiveNow,
       speak: speak,
       minConfidence: minConfidence,
     );
@@ -109,6 +115,7 @@ class VoiceCommandDispatcher {
   final Map<VoiceIntent, VoiceCommandHandler> _registry;
   final List<TimerCommandHandler> _timerHandlers;
   final WakePhraseGate _wakePhraseGate;
+  final DateTime Function() _now;
   final SpeakCallback? _speak;
   final double _minConfidence;
 
@@ -119,18 +126,52 @@ class VoiceCommandDispatcher {
   /// (e.g. pause duration) and the next utterance is treated as the answer.
   VoiceCommand? _pendingCommand;
   String? _pendingSlot;
-  DateTime? _pendingExpiresAt;
+  DateTime? _pendingStartedAtUtc;
+  DateTime? _pendingExpiresAtUtc;
 
   /// How long a "for how long?"-style question stays answerable.
   static const Duration followUpWindow = Duration(seconds: 30);
 
+  static final RegExp _bareFollowUpDurationPattern = RegExp(
+    r'^(?:for\s+)?(?:'
+    r'\d+\s*(?:seconds?|minutes?|hours?)'
+    r'|half an? hour'
+    r'|quarter of an hour'
+    r'|(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|'
+    r'twenty|thirty|forty(?:[ -]five)?|fifty|sixty|ninety)\s+'
+    r'(?:seconds?|minutes?|hours?)'
+    r')(?:,?\s+please)?[.!?]?$',
+  );
+
   /// True while the previous command's follow-up question ("for how long?")
   /// is still answerable. A bare answer is accepted only during this bounded
   /// window; otherwise the wake phrase is required again.
-  bool get hasPendingFollowUp =>
-      _pendingCommand != null &&
-      _pendingExpiresAt != null &&
-      DateTime.now().isBefore(_pendingExpiresAt!);
+  bool get hasPendingFollowUp {
+    final command = _pendingCommand;
+    final slot = _pendingSlot;
+    final startedAt = _pendingStartedAtUtc;
+    final expiresAt = _pendingExpiresAtUtc;
+    if (command == null ||
+        slot == null ||
+        startedAt == null ||
+        expiresAt == null) {
+      if (command != null ||
+          slot != null ||
+          startedAt != null ||
+          expiresAt != null) {
+        _clearPendingFollowUp();
+      }
+      return false;
+    }
+
+    final now = _now().toUtc();
+    if (now.isBefore(startedAt) || !now.isBefore(expiresAt)) {
+      // A clock rollback or expiry revokes the temporary bare-answer boundary.
+      _clearPendingFollowUp();
+      return false;
+    }
+    return true;
+  }
 
   /// Whether ambient transcripts must pass the local wake-phrase boundary.
   bool get requiresWakePhrase => _wakePhraseGate.enabled;
@@ -147,9 +188,9 @@ class VoiceCommandDispatcher {
   ///
   /// Ambient speech rejected by the wake gate is returned silently, is not
   /// published, and carries no transcript. When the previous result asked a
-  /// follow-up question (missing slot), only a valid bare answer bypasses the
-  /// gate while [hasPendingFollowUp] is live. Any unrelated command must use the
-  /// wake phrase again and ambient chatter leaves the pending turn intact.
+  /// follow-up question (missing slot), only a duration-only bare answer bypasses
+  /// the gate while [hasPendingFollowUp] is live. Any unrelated command must use
+  /// the wake phrase again and ambient chatter leaves the pending turn intact.
   Future<VoiceCommandResult> dispatch(String transcript) async {
     if (hasPendingFollowUp) {
       final answerDecision = _wakePhraseGate.evaluate(
@@ -157,7 +198,7 @@ class VoiceCommandDispatcher {
         allowBareFollowUp: true,
       );
       if (answerDecision.accepted) {
-        final seconds = VoiceCommandParser.spokenDurationSeconds(
+        final seconds = _bareFollowUpDurationSeconds(
           answerDecision.commandText,
         );
         if (seconds != null) {
@@ -192,26 +233,53 @@ class VoiceCommandDispatcher {
       );
     }
 
+    // A wake-prefixed duration is also a valid answer to the active question.
+    if (hasPendingFollowUp) {
+      final seconds = _bareFollowUpDurationSeconds(gateDecision.commandText);
+      if (seconds != null) {
+        final pending = _takePendingFollowUp();
+        if (pending != null) {
+          return dispatchCommand(
+            pending.command.copyWith(
+              slots: {...pending.command.slots, pending.slot: '$seconds'},
+            ),
+          );
+        }
+      }
+    }
+
     // A valid new wake-phrase command supersedes an unanswered dialogue turn.
-    _takePendingFollowUp();
+    _clearPendingFollowUp();
     final command = await _resolver.resolve(gateDecision.commandText);
     return dispatchCommand(command);
   }
 
+  static int? _bareFollowUpDurationSeconds(String rawText) {
+    final text = VoiceLimits.clip(rawText, VoiceLimits.maxTranscriptChars)
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), ' ');
+    if (!_bareFollowUpDurationPattern.hasMatch(text)) {
+      return null;
+    }
+    return VoiceCommandParser.spokenDurationSeconds(text);
+  }
+
   ({VoiceCommand command, String slot})? _takePendingFollowUp() {
-    final command = _pendingCommand;
-    final slot = _pendingSlot;
-    final expires = _pendingExpiresAt;
+    if (!hasPendingFollowUp) {
+      return null;
+    }
+    final command = _pendingCommand!;
+    final slot = _pendingSlot!;
+    _clearPendingFollowUp();
+    return (command: command, slot: slot);
+  }
+
+  void _clearPendingFollowUp() {
     _pendingCommand = null;
     _pendingSlot = null;
-    _pendingExpiresAt = null;
-    if (command == null || slot == null || expires == null) {
-      return null;
-    }
-    if (DateTime.now().isAfter(expires)) {
-      return null;
-    }
-    return (command: command, slot: slot);
+    _pendingStartedAtUtc = null;
+    _pendingExpiresAtUtc = null;
   }
 
   /// Execute an already-parsed command (useful when the parser is swapped for
@@ -220,9 +288,11 @@ class VoiceCommandDispatcher {
     final result = await _execute(command);
     if (result.data[VoiceCommandResult.followUpSlotKey] case final String slot
         when slot.isNotEmpty) {
+      final now = _now().toUtc();
       _pendingCommand = result.command;
       _pendingSlot = slot;
-      _pendingExpiresAt = DateTime.now().add(followUpWindow);
+      _pendingStartedAtUtc = now;
+      _pendingExpiresAtUtc = now.add(followUpWindow);
     }
     if (!_results.isClosed) {
       _results.add(result);
@@ -267,6 +337,7 @@ class VoiceCommandDispatcher {
   }
 
   Future<void> dispose() async {
+    _clearPendingFollowUp();
     for (final h in _timerHandlers) {
       h.dispose();
     }
