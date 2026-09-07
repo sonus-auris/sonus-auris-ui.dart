@@ -119,18 +119,23 @@ class SleepCycleDetector {
 
   List<AcousticDetection> add(SpectralFrame frame, DateTime atUtc) {
     final utc = atUtc.toUtc();
+    final bucketStart = _bucketStartFor(utc);
     final last = _lastFrameAtUtc;
+    var resetForGap = false;
     if (last != null) {
       final delta = utc.difference(last);
       final gapMinutes = delta.inMilliseconds.abs() / 60000.0;
 
-      // Analyzer callbacks can arrive slightly out of order. Once a newer
-      // bucket is active, folding a late frame into it corrupts that bucket's
-      // sleep/arousal score and can create or suppress an onset/cycle event.
-      // Drop only bounded stale callbacks; equal timestamps remain valid for
-      // multiple feature frames captured at the same instant.
+      // Analyzer callbacks can arrive slightly out of order. Preserve a late
+      // feature frame while it still belongs to the active open bucket, but
+      // never fold a callback into a newer bucket after its own bucket closed.
+      // Equal timestamps remain valid for multiple features at one instant.
       if (delta.isNegative && gapMinutes <= config.maxGapMinutes) {
-        return const [];
+        final activeBucketStart = _bucketStartedAt;
+        if (activeBucketStart == null ||
+            !bucketStart.isAtSameMomentAs(activeBucketStart)) {
+          return const [];
+        }
       }
 
       // A large jump in either direction means capture was interrupted or the
@@ -138,10 +143,16 @@ class SleepCycleDetector {
       // the gap is never counted as continuous sleep.
       if (gapMinutes > config.maxGapMinutes) {
         _resetSleepSession();
+        resetForGap = true;
       }
     }
-    _lastFrameAtUtc = utc;
-    final bucketStart = _bucketStartFor(utc);
+
+    // Keep a monotonic high-water mark for bounded same-bucket reordering. A
+    // late callback must not make a later frame appear to cross maxGapMinutes.
+    if (resetForGap || last == null || utc.isAfter(last)) {
+      _lastFrameAtUtc = utc;
+    }
+
     final out = <AcousticDetection>[];
     _bucketStartedAt ??= bucketStart;
     while (_bucketStartedAt!.isBefore(bucketStart)) {
