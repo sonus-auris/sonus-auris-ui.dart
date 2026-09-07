@@ -45,12 +45,12 @@ void main() {
       expect(decision.commandText, isEmpty);
     });
 
-    test('suppresses only an immediate replay of the same command', () {
+    test('suppresses punctuation variants of an immediate replay', () {
       var now = DateTime.utc(2026, 9, 7, 12);
       final gate = WakePhraseGate(now: () => now);
 
       expect(gate.evaluate('hey sonus, stop recording').accepted, isTrue);
-      final replay = gate.evaluate('hey sonus stop recording');
+      final replay = gate.evaluate('hey auris stop recording!');
 
       expect(replay.accepted, isFalse);
       expect(
@@ -64,6 +64,28 @@ void main() {
         gate.evaluate('hey sonus, confirm recording').accepted,
         isTrue,
         reason: 'A distinct command must not be blocked by the replay window.',
+      );
+    });
+
+    test('clock rollback rejects and reanchors an immediate replay', () {
+      var now = DateTime.utc(2026, 9, 7, 12);
+      final gate = WakePhraseGate(now: () => now);
+
+      expect(gate.evaluate('hey sonus, stop recording').accepted, isTrue);
+      now = now.subtract(const Duration(hours: 1));
+
+      final rollbackReplay = gate.evaluate('hey auris stop recording.');
+      expect(rollbackReplay.accepted, isFalse);
+      expect(
+        rollbackReplay.rejectionReason,
+        WakePhraseRejectionReason.duplicateCommand,
+      );
+
+      now = now.add(const Duration(seconds: 3));
+      expect(
+        gate.evaluate('hey sonus stop recording').accepted,
+        isTrue,
+        reason: 'Rollback re-anchors a bounded window instead of wedging it.',
       );
     });
 
@@ -158,7 +180,7 @@ void main() {
       addTearDown(dispatcher.dispose);
 
       final first = await dispatcher.dispatch('Hey Sonus, stop recording');
-      final replay = await dispatcher.dispatch('hey sonus stop recording');
+      final replay = await dispatcher.dispatch('hey auris stop recording!');
 
       expect(first.success, isTrue);
       expect(stopCalls, 1);
@@ -173,7 +195,7 @@ void main() {
       expect(stopCalls, 1);
     });
 
-    test('bare follow-up accepts only the requested duration slot', () async {
+    test('bare follow-up accepts only a duration-only answer', () async {
       var recording = true;
       Duration? pausedFor;
       final dispatcher = VoiceCommandDispatcher(
@@ -207,9 +229,87 @@ void main() {
         reason: 'Rejected ambient speech must not cancel the requested answer.',
       );
 
+      final durationBearingChatter = await dispatcher.dispatch(
+        'the lecturer said the break lasts ten minutes',
+      );
+      expect(durationBearingChatter.success, isFalse);
+      expect(durationBearingChatter.spokenResponse, isEmpty);
+      expect(recording, isTrue);
+      expect(pausedFor, isNull);
+      expect(
+        dispatcher.hasPendingFollowUp,
+        isTrue,
+        reason: 'A duration embedded in ambient speech is not a bare answer.',
+      );
+
       final answer = await dispatcher.dispatch('ten minutes');
       expect(answer.success, isTrue);
       expect(pausedFor, const Duration(minutes: 10));
+    });
+
+    test('wake-prefixed duration can answer the active follow-up', () async {
+      var recording = true;
+      Duration? pausedFor;
+      final dispatcher = VoiceCommandDispatcher(
+        recorderControl: RecorderControl(
+          start: () async => recording = true,
+          stop: () async => recording = false,
+          isRecording: () => recording,
+          pauseFor: (duration) async {
+            pausedFor = duration;
+            recording = false;
+          },
+        ),
+        speak: (_) async {},
+      );
+      addTearDown(dispatcher.dispose);
+
+      await dispatcher.dispatch('hey sonus, pause recording');
+      final answer = await dispatcher.dispatch('hey auris, ten minutes please');
+
+      expect(answer.success, isTrue);
+      expect(pausedFor, const Duration(minutes: 10));
+      expect(recording, isFalse);
+      expect(dispatcher.hasPendingFollowUp, isFalse);
+    });
+
+    test('follow-up authority expires and fails closed on clock rollback', () async {
+      var now = DateTime.utc(2026, 9, 7, 12);
+      var recording = true;
+      Duration? pausedFor;
+      final dispatcher = VoiceCommandDispatcher(
+        recorderControl: RecorderControl(
+          start: () async => recording = true,
+          stop: () async => recording = false,
+          isRecording: () => recording,
+          pauseFor: (duration) async {
+            pausedFor = duration;
+            recording = false;
+          },
+        ),
+        speak: (_) async {},
+        now: () => now,
+      );
+      addTearDown(dispatcher.dispose);
+
+      await dispatcher.dispatch('hey sonus, pause recording');
+      now = now.add(VoiceCommandDispatcher.followUpWindow);
+      expect(dispatcher.hasPendingFollowUp, isFalse);
+
+      final expired = await dispatcher.dispatch('ten minutes');
+      expect(expired.success, isFalse);
+      expect(pausedFor, isNull);
+      expect(recording, isTrue);
+
+      await dispatcher.dispatch('hey sonus, pause recording');
+      expect(dispatcher.hasPendingFollowUp, isTrue);
+      now = now.subtract(const Duration(minutes: 1));
+      expect(dispatcher.hasPendingFollowUp, isFalse);
+
+      final afterRollback = await dispatcher.dispatch('ten minutes');
+      expect(afterRollback.success, isFalse);
+      expect(pausedFor, isNull);
+      expect(recording, isTrue);
     });
 
     test('manual dispatcher callers remain backwards compatible', () async {
