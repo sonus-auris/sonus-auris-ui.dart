@@ -47,6 +47,11 @@ bool _isCycle(AcousticDetection e) {
   return idx is int && idx >= 1;
 }
 
+bool _isOnset(AcousticDetection e) {
+  return e.kind == AcousticDetectionKind.sleepCycle &&
+      e.details['cycleIndex'] == 0;
+}
+
 void main() {
   final base = DateTime.utc(2026, 1, 1, 22);
 
@@ -75,5 +80,48 @@ void main() {
     events.addAll(d.add(_arousal, base.add(const Duration(minutes: 81))));
     events.addAll(d.flush());
     expect(events.where(_isCycle), isEmpty);
+  });
+
+  test('drops a bounded out-of-order frame before bucket aggregation', () {
+    final d = SleepCycleDetector(
+      frameSeconds: 60,
+      config: const SleepCycleConfig(
+        sleepOnsetMinutes: 2,
+        bucketSeconds: 60,
+        maxGapMinutes: 5,
+      ),
+    );
+    final events = <AcousticDetection>[];
+
+    // Advancing to minute 1 closes the first quiet bucket and opens the next.
+    events.addAll(d.add(_light, base));
+    events.addAll(d.add(_light, base.add(const Duration(minutes: 1))));
+
+    // This late arousal callback belongs to the already-closed first bucket. It
+    // must be discarded, not folded into the minute-1 quiet bucket where it
+    // would suppress otherwise-valid sleep onset.
+    events.addAll(d.add(_arousal, base.add(const Duration(seconds: 30))));
+    events.addAll(d.add(_light, base.add(const Duration(minutes: 2))));
+    events.addAll(d.flush());
+
+    expect(events.where(_isOnset), hasLength(1));
+  });
+
+  test('a large backward clock jump resets and accepts the new time origin', () {
+    final d = _detector();
+    final events = <AcousticDetection>[];
+    final later = base.add(const Duration(hours: 2));
+
+    for (var m = 0; m < 4; m++) {
+      events.addAll(d.add(_light, later.add(Duration(minutes: m))));
+    }
+    // A wall-clock correction beyond maxGap starts a fresh estimate rather than
+    // being treated as a stale callback forever.
+    for (var m = 0; m < 4; m++) {
+      events.addAll(d.add(_light, base.add(Duration(minutes: m))));
+    }
+    events.addAll(d.flush());
+
+    expect(events.where(_isOnset), hasLength(2));
   });
 }
