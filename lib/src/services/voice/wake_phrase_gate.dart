@@ -86,7 +86,7 @@ class WakePhraseGate {
   final Duration replayWindow;
   final DateTime Function() _now;
 
-  String? _lastAcceptedCommand;
+  String? _lastAcceptedCommandKey;
   DateTime? _lastAcceptedAtUtc;
 
   bool get enabled => _enabled;
@@ -122,12 +122,13 @@ class WakePhraseGate {
           WakePhraseRejectionReason.emptyCommand,
         );
       }
-      if (_isImmediateReplay(command)) {
+      final replayKey = _commandReplayKey(command);
+      if (_isImmediateReplay(replayKey)) {
         return const WakePhraseDecision.rejected(
           WakePhraseRejectionReason.duplicateCommand,
         );
       }
-      _lastAcceptedCommand = command;
+      _lastAcceptedCommandKey = replayKey;
       _lastAcceptedAtUtc = _now().toUtc();
       return WakePhraseDecision.accepted(command);
     }
@@ -137,17 +138,25 @@ class WakePhraseGate {
     );
   }
 
-  bool _isImmediateReplay(String command) {
-    if (replayWindow == Duration.zero || _lastAcceptedCommand != command) {
+  bool _isImmediateReplay(String commandKey) {
+    if (replayWindow == Duration.zero ||
+        _lastAcceptedCommandKey != commandKey) {
       return false;
     }
     final last = _lastAcceptedAtUtc;
     if (last == null) {
       return false;
     }
-    final elapsed = _now().toUtc().difference(last);
-    // A backwards wall clock must not hold the gate closed indefinitely.
-    return !elapsed.isNegative && elapsed < replayWindow;
+    final now = _now().toUtc();
+    final elapsed = now.difference(last);
+    if (elapsed.isNegative) {
+      // A wall-clock rollback must neither permit an immediate duplicate nor
+      // hold the gate closed until the old clock value catches up. Reject this
+      // replay and re-anchor the bounded window at the new observed time.
+      _lastAcceptedAtUtc = now;
+      return true;
+    }
+    return elapsed < replayWindow;
   }
 
   static String? _stripLeadingPhrase(String transcript, String phrase) {
@@ -164,6 +173,15 @@ class WakePhraseGate {
       return null;
     }
     return suffix.replaceFirst(RegExp(r'^[\s,.;:!?—–-]+'), '').trim();
+  }
+
+  static String _commandReplayKey(String command) {
+    // Speech recognizers may add or remove harmless punctuation between two
+    // callbacks. Canonicalize those separators for replay detection while
+    // retaining the original normalized command text for intent parsing.
+    return command
+        .replaceAll(RegExp(r'[\s,.;:!?—–-]+'), ' ')
+        .trim();
   }
 
   static String _normalize(String input) {
