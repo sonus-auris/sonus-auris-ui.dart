@@ -3,6 +3,15 @@ import 'package:flutter/services.dart';
 
 import '../services/supabase_key_policy.dart';
 
+/// Supabase's supported email-OTP length range. Production remains pinned to
+/// six digits for a consistent user experience, but the client accepts the
+/// full supported range so an auth-configuration drift cannot lock out every
+/// user.
+const int supabaseEmailOtpMinimumLength = 6;
+const int supabaseEmailOtpMaximumLength = 10;
+const String supabaseEmailOtpValidationMessage =
+    'Enter the 6–10 digit code from the email.';
+
 /// Shared, validated passwordless Supabase sign-in form used by the app-level
 /// authentication gate and first-run onboarding. A single email-code flow
 /// covers both sign-in and sign-up (an unknown address gets an account the
@@ -121,7 +130,7 @@ class _SupabaseAuthFormState extends State<SupabaseAuthForm> {
               ? _spinner
               : const Icon(Icons.mark_email_read_outlined),
           label: Text(
-            _busy == _Busy.request ? 'Sending…' : 'Email me a 6-digit code',
+            _busy == _Busy.request ? 'Sending…' : 'Email me a sign-in code',
           ),
         ),
       ),
@@ -136,9 +145,8 @@ class _SupabaseAuthFormState extends State<SupabaseAuthForm> {
       const SizedBox(height: 4),
       Text(
         email.isEmpty
-            ? 'We emailed you a 6-digit sign-in code. Enter it to continue.'
-            : 'We emailed a 6-digit sign-in code to $email. Enter it to '
-                  'continue.',
+            ? 'We emailed you a sign-in code. Enter it to continue.'
+            : 'We emailed a sign-in code to $email. Enter it to continue.',
         style: theme.textTheme.bodySmall,
       ),
       const SizedBox(height: 16),
@@ -152,15 +160,15 @@ class _SupabaseAuthFormState extends State<SupabaseAuthForm> {
         enableSuggestions: false,
         keyboardType: TextInputType.number,
         textInputAction: TextInputAction.done,
-        maxLength: 6,
+        maxLength: supabaseEmailOtpMaximumLength,
         inputFormatters: [
           FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(6),
+          LengthLimitingTextInputFormatter(supabaseEmailOtpMaximumLength),
         ],
         validator: validateEmailOtpCode,
         onFieldSubmitted: enabled ? (_) => _submitCode() : null,
         decoration: const InputDecoration(
-          labelText: '6-digit code',
+          labelText: 'Sign-in code',
           hintText: '123456',
           prefixIcon: Icon(Icons.pin_outlined),
           counterText: '',
@@ -459,12 +467,10 @@ String? validateAccountEmail(String? value) {
 
 String? validateEmailOtpCode(String? value) {
   final code = value?.trim() ?? '';
-  if (code.isEmpty) {
-    return 'Enter the 6-digit code from the email.';
-  }
-  if (code.length != 6 ||
+  if (code.length < supabaseEmailOtpMinimumLength ||
+      code.length > supabaseEmailOtpMaximumLength ||
       !code.runes.every((rune) => rune >= 0x30 && rune <= 0x39)) {
-    return 'Enter the 6-digit code from the email.';
+    return supabaseEmailOtpValidationMessage;
   }
   return null;
 }
