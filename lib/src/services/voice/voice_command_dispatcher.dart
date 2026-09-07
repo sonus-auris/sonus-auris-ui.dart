@@ -147,14 +147,33 @@ class VoiceCommandDispatcher {
   ///
   /// Ambient speech rejected by the wake gate is returned silently, is not
   /// published, and carries no transcript. When the previous result asked a
-  /// follow-up question (missing slot), a bare answer is accepted only while
-  /// [hasPendingFollowUp] is live — "pause recording" → "for how long?" →
-  /// "ten minutes" completes the original command.
+  /// follow-up question (missing slot), only a valid bare answer bypasses the
+  /// gate while [hasPendingFollowUp] is live. Any unrelated command must use the
+  /// wake phrase again and ambient chatter leaves the pending turn intact.
   Future<VoiceCommandResult> dispatch(String transcript) async {
-    final gateDecision = _wakePhraseGate.evaluate(
-      transcript,
-      allowBareFollowUp: hasPendingFollowUp,
-    );
+    if (hasPendingFollowUp) {
+      final answerDecision = _wakePhraseGate.evaluate(
+        transcript,
+        allowBareFollowUp: true,
+      );
+      if (answerDecision.accepted) {
+        final seconds = VoiceCommandParser.spokenDurationSeconds(
+          answerDecision.commandText,
+        );
+        if (seconds != null) {
+          final pending = _takePendingFollowUp();
+          if (pending != null) {
+            return dispatchCommand(
+              pending.command.copyWith(
+                slots: {...pending.command.slots, pending.slot: '$seconds'},
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    final gateDecision = _wakePhraseGate.evaluate(transcript);
     if (!gateDecision.accepted) {
       return VoiceCommandResult(
         command: const VoiceCommand(
@@ -173,19 +192,9 @@ class VoiceCommandDispatcher {
       );
     }
 
-    final commandText = gateDecision.commandText;
-    final pending = _takePendingFollowUp();
-    if (pending != null) {
-      final seconds = VoiceCommandParser.spokenDurationSeconds(commandText);
-      if (seconds != null) {
-        return dispatchCommand(
-          pending.command.copyWith(
-            slots: {...pending.command.slots, pending.slot: '$seconds'},
-          ),
-        );
-      }
-    }
-    final command = await _resolver.resolve(commandText);
+    // A valid new wake-phrase command supersedes an unanswered dialogue turn.
+    _takePendingFollowUp();
+    final command = await _resolver.resolve(gateDecision.commandText);
     return dispatchCommand(command);
   }
 
