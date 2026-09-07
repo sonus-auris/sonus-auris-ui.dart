@@ -95,41 +95,49 @@ collect_logs() {
   xcrun simctl io "$UDID" screenshot "$EVIDENCE_DIR/final.png" >/dev/null 2>&1 || true
 }
 
-permission_value() {
+# Output is schema-qualified so auth_value=1 (restricted/unknown) can never be
+# mistaken for the legacy `allowed=1` representation.
+permission_record() {
   [[ -f "$TCC_DB" ]] || return 1
-  local columns
+  local columns value
   columns="$(sqlite3 "$TCC_DB" 'pragma table_info(access);')"
   if grep -q '|auth_value|' <<< "$columns"; then
-    sqlite3 "$TCC_DB" \
-      "select auth_value from access where service='kTCCServiceMicrophone' and client='$BUNDLE_ID' order by last_modified desc limit 1;"
+    value="$(sqlite3 "$TCC_DB" \
+      "select auth_value from access where service='kTCCServiceMicrophone' and client='$BUNDLE_ID' limit 1;")"
+    [[ -n "$value" ]] && printf 'auth_value:%s\n' "$value"
     return
   fi
   if grep -q '|allowed|' <<< "$columns"; then
-    sqlite3 "$TCC_DB" \
-      "select allowed from access where service='kTCCServiceMicrophone' and client='$BUNDLE_ID' order by last_modified desc limit 1;"
+    value="$(sqlite3 "$TCC_DB" \
+      "select allowed from access where service='kTCCServiceMicrophone' and client='$BUNDLE_ID' limit 1;")"
+    [[ -n "$value" ]] && printf 'allowed:%s\n' "$value"
     return
   fi
   return 1
 }
 
+is_allowed_record() {
+  case "$1" in
+    auth_value:2|allowed:1) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 assert_microphone_allowed() {
   local phase="$1"
-  local value=""
+  local record=""
   for _ in {1..10}; do
-    value="$(permission_value 2>/dev/null || true)"
-    [[ -n "$value" ]] && break
+    record="$(permission_record 2>/dev/null || true)"
+    [[ -n "$record" ]] && break
     sleep 1
   done
-  printf '%s\n' "$value" > "$EVIDENCE_DIR/microphone-$phase.txt"
-  case "$value" in
-    1|2)
-      echo "  ✓ microphone authorization persisted at $phase (TCC=$value)"
-      ;;
-    *)
-      echo "  ✗ microphone authorization missing at $phase (TCC=${value:-none})" >&2
-      return 1
-      ;;
-  esac
+  printf '%s\n' "$record" > "$EVIDENCE_DIR/microphone-$phase.txt"
+  if is_allowed_record "$record"; then
+    echo "  ✓ microphone authorization persisted at $phase (TCC=$record)"
+    return 0
+  fi
+  echo "  ✗ microphone authorization missing at $phase (TCC=${record:-none})" >&2
+  return 1
 }
 
 launch_and_assert_alive() {
@@ -158,9 +166,9 @@ xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" app \
   > "$EVIDENCE_DIR/app-container.txt"
 xcrun simctl privacy "$UDID" reset microphone "$BUNDLE_ID" >/dev/null 2>&1 || \
   xcrun simctl privacy "$UDID" reset all "$BUNDLE_ID"
-initial_value="$(permission_value 2>/dev/null || true)"
-printf '%s\n' "$initial_value" > "$EVIDENCE_DIR/microphone-before-grant.txt"
-if [[ "$initial_value" == "1" || "$initial_value" == "2" ]]; then
+initial_record="$(permission_record 2>/dev/null || true)"
+printf '%s\n' "$initial_record" > "$EVIDENCE_DIR/microphone-before-grant.txt"
+if is_allowed_record "$initial_record"; then
   echo "  ✗ microphone unexpectedly authorized after reset" >&2
   exit 1
 fi
