@@ -5,7 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 String _between(String source, String start, String end) {
   final startIndex = source.indexOf(start);
   final endIndex = source.indexOf(end, startIndex + start.length);
-  expect(startIndex, isNonNegative, reason: 'missing start marker: $start');
+  expect(
+    startIndex,
+    greaterThanOrEqualTo(0),
+    reason: 'missing start marker: $start',
+  );
   expect(endIndex, greaterThan(startIndex), reason: 'missing end marker: $end');
   return source.substring(startIndex, endIndex);
 }
