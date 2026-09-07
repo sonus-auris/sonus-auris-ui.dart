@@ -1,6 +1,8 @@
 // iOS app delegate: registers plugins/bridges and routes scheduled-recording local notifications through the app so consent taps foreground it.
 import AVFAudio
+import CoreFoundation
 import Flutter
+import Foundation
 import Speech
 import UIKit
 import UserNotifications
@@ -79,8 +81,16 @@ private final class OnDeviceSpeechBridge {
         ))
         return
       }
-      let sampleRate = (arguments["sampleRate"] as? NSNumber)?.intValue ?? 16_000
-      let channels = (arguments["channels"] as? NSNumber)?.intValue ?? 1
+      guard
+        let sampleRate = Self.integerArgument(arguments["sampleRate"]),
+        let channels = Self.integerArgument(arguments["channels"])
+      else {
+        result(Self.error(
+          code: "bad_audio_format",
+          message: "sampleRate and channels are required integers."
+        ))
+        return
+      }
       transcribe(
         pcm: typedPcm.data,
         sampleRate: sampleRate,
@@ -108,17 +118,19 @@ private final class OnDeviceSpeechBridge {
     channels: Int,
     result: @escaping FlutterResult
   ) {
-    guard !pcm.isEmpty, pcm.count.isMultiple(of: 2) else {
-      result(Self.error(
-        code: "bad_audio",
-        message: "PCM16 audio must contain complete samples."
-      ))
+    do {
+      _ = try OnDeviceSpeechAudio.validate(
+        pcmByteCount: pcm.count,
+        sampleRate: sampleRate,
+        channels: channels
+      )
+    } catch let validationError as OnDeviceSpeechAudioValidationError {
+      result(Self.flutterError(for: validationError))
       return
-    }
-    guard (8_000...48_000).contains(sampleRate), (1...2).contains(channels) else {
+    } catch {
       result(Self.error(
         code: "bad_audio_format",
-        message: "Unsupported PCM audio format."
+        message: "The selected PCM clip has an invalid format."
       ))
       return
     }
@@ -182,14 +194,21 @@ private final class OnDeviceSpeechBridge {
       ))
       return
     }
-    guard let wav = Self.makeWav(
-      pcm: pcm,
-      sampleRate: sampleRate,
-      channels: channels
-    ) else {
+
+    let wav: Data
+    do {
+      wav = try OnDeviceSpeechAudio.makeWav(
+        pcm: pcm,
+        sampleRate: sampleRate,
+        channels: channels
+      )
+    } catch let validationError as OnDeviceSpeechAudioValidationError {
+      result(Self.flutterError(for: validationError))
+      return
+    } catch {
       result(Self.error(
         code: "bad_audio_format",
-        message: "The selected clip is too large or has an invalid PCM format."
+        message: "The selected PCM clip has an invalid format."
       ))
       return
     }
@@ -255,37 +274,50 @@ private final class OnDeviceSpeechBridge {
     }
   }
 
-  private static func makeWav(
-    pcm: Data,
-    sampleRate: Int,
-    channels: Int
-  ) -> Data? {
-    let bytesPerSample = 2
+  private static func integerArgument(_ value: Any?) -> Int? {
     guard
-      pcm.count <= Int(UInt32.max) - 36,
-      sampleRate <= Int(UInt32.max) / (channels * bytesPerSample)
+      let number = value as? NSNumber,
+      CFGetTypeID(number) != CFBooleanGetTypeID()
     else {
       return nil
     }
+    let candidate = number.doubleValue
+    guard
+      candidate.isFinite,
+      candidate.rounded(.towardZero) == candidate,
+      candidate >= 0,
+      candidate <= 1_000_000
+    else {
+      return nil
+    }
+    return Int(candidate)
+  }
 
-    let blockAlign = UInt16(channels * bytesPerSample)
-    let byteRate = UInt32(sampleRate * channels * bytesPerSample)
-    var wav = Data()
-    wav.appendAscii("RIFF")
-    wav.appendLittleEndian(UInt32(36 + pcm.count))
-    wav.appendAscii("WAVE")
-    wav.appendAscii("fmt ")
-    wav.appendLittleEndian(UInt32(16))
-    wav.appendLittleEndian(UInt16(1)) // PCM
-    wav.appendLittleEndian(UInt16(channels))
-    wav.appendLittleEndian(UInt32(sampleRate))
-    wav.appendLittleEndian(byteRate)
-    wav.appendLittleEndian(blockAlign)
-    wav.appendLittleEndian(UInt16(16)) // bits per sample
-    wav.appendAscii("data")
-    wav.appendLittleEndian(UInt32(pcm.count))
-    wav.append(pcm)
-    return wav
+  private static func flutterError(
+    for validationError: OnDeviceSpeechAudioValidationError
+  ) -> FlutterError {
+    switch validationError {
+    case .emptyAudio:
+      return error(
+        code: "bad_audio",
+        message: "PCM audio is required."
+      )
+    case .incompleteFrame:
+      return error(
+        code: "bad_audio",
+        message: "PCM16 audio must contain complete channel frames."
+      )
+    case .unsupportedFormat:
+      return error(
+        code: "bad_audio_format",
+        message: "Unsupported PCM audio format."
+      )
+    case .clipTooLong:
+      return error(
+        code: "audio_too_long",
+        message: "On-device transcription accepts clips up to 60 seconds."
+      )
+    }
   }
 
   private static func error(code: String, message: String) -> FlutterError {
@@ -293,9 +325,100 @@ private final class OnDeviceSpeechBridge {
   }
 }
 
-private extension Data {
+// BEGIN SONUS_ON_DEVICE_SPEECH_AUDIO
+// This Foundation-only region is extracted by
+// scripts/test-on-device-speech-audio.sh so byte-level validation and RIFF
+// generation remain executable even when hosted iOS runners are unavailable.
+enum OnDeviceSpeechAudioValidationError: Error, Equatable {
+  case emptyAudio
+  case unsupportedFormat
+  case incompleteFrame
+  case clipTooLong
+}
+
+struct OnDeviceSpeechAudioFormat: Equatable {
+  let sampleRate: Int
+  let channels: Int
+  let blockAlign: Int
+  let frameCount: Int
+}
+
+enum OnDeviceSpeechAudio {
+  static let bytesPerSample = 2
+  static let minimumSampleRate = 8_000
+  static let maximumSampleRate = 48_000
+  static let maximumChannels = 2
+  static let maximumClipSeconds = 60
+
+  static func validate(
+    pcmByteCount: Int,
+    sampleRate: Int,
+    channels: Int
+  ) throws -> OnDeviceSpeechAudioFormat {
+    guard pcmByteCount > 0 else {
+      throw OnDeviceSpeechAudioValidationError.emptyAudio
+    }
+    guard
+      (minimumSampleRate...maximumSampleRate).contains(sampleRate),
+      (1...maximumChannels).contains(channels)
+    else {
+      throw OnDeviceSpeechAudioValidationError.unsupportedFormat
+    }
+
+    let blockAlign = channels * bytesPerSample
+    guard pcmByteCount.isMultiple(of: blockAlign) else {
+      throw OnDeviceSpeechAudioValidationError.incompleteFrame
+    }
+    let frameCount = pcmByteCount / blockAlign
+    let maximumFrames = sampleRate * maximumClipSeconds
+    guard frameCount <= maximumFrames else {
+      throw OnDeviceSpeechAudioValidationError.clipTooLong
+    }
+
+    return OnDeviceSpeechAudioFormat(
+      sampleRate: sampleRate,
+      channels: channels,
+      blockAlign: blockAlign,
+      frameCount: frameCount
+    )
+  }
+
+  static func makeWav(
+    pcm: Data,
+    sampleRate: Int,
+    channels: Int
+  ) throws -> Data {
+    let format = try validate(
+      pcmByteCount: pcm.count,
+      sampleRate: sampleRate,
+      channels: channels
+    )
+    let payloadBytes = UInt32(pcm.count)
+    let blockAlign = UInt16(format.blockAlign)
+    let byteRate = UInt32(format.sampleRate * format.blockAlign)
+
+    var wav = Data(capacity: 44 + pcm.count)
+    wav.appendAscii("RIFF")
+    wav.appendLittleEndian(UInt32(36) + payloadBytes)
+    wav.appendAscii("WAVE")
+    wav.appendAscii("fmt ")
+    wav.appendLittleEndian(UInt32(16))
+    wav.appendLittleEndian(UInt16(1)) // PCM
+    wav.appendLittleEndian(UInt16(format.channels))
+    wav.appendLittleEndian(UInt32(format.sampleRate))
+    wav.appendLittleEndian(byteRate)
+    wav.appendLittleEndian(blockAlign)
+    wav.appendLittleEndian(UInt16(16)) // bits per sample
+    wav.appendAscii("data")
+    wav.appendLittleEndian(payloadBytes)
+    wav.append(pcm)
+    return wav
+  }
+}
+
+extension Data {
   mutating func appendAscii(_ value: String) {
-    append(value.data(using: .ascii) ?? Data())
+    append(contentsOf: value.utf8)
   }
 
   mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
@@ -305,3 +428,4 @@ private extension Data {
     }
   }
 }
+// END SONUS_ON_DEVICE_SPEECH_AUDIO
