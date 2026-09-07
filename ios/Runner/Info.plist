@@ -35,6 +35,8 @@
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sonus Auris records audio only after you start recording, accept a prompt, or explicitly arm a schedule. Active recording may continue in the background until you stop it or the scheduled window ends; force-quitting the app prevents future scheduled starts.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>When you explicitly ask Sonus Auris to transcribe or analyze a selected recording, speech recognition runs on this device. Sonus Auris does not use this permission to upload ambient audio.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>While recording, Sonus Auris uses motion to flag possible collisions; during an opted-in sleep session it also detects stillness, tossing, and getting up.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
