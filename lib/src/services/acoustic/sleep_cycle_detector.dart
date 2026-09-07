@@ -119,14 +119,26 @@ class SleepCycleDetector {
 
   List<AcousticDetection> add(SpectralFrame frame, DateTime atUtc) {
     final utc = atUtc.toUtc();
-    // A large jump in frame time means capture was interrupted (or the clock
-    // moved): drop the in-progress estimate and re-detect sleep onset rather
-    // than counting the gap as elapsed sleep and emitting a phantom cycle.
     final last = _lastFrameAtUtc;
-    if (last != null &&
-        utc.difference(last).inMilliseconds.abs() / 60000.0 >
-            config.maxGapMinutes) {
-      _resetSleepSession();
+    if (last != null) {
+      final delta = utc.difference(last);
+      final gapMinutes = delta.inMilliseconds.abs() / 60000.0;
+
+      // Analyzer callbacks can arrive slightly out of order. Once a newer
+      // bucket is active, folding a late frame into it corrupts that bucket's
+      // sleep/arousal score and can create or suppress an onset/cycle event.
+      // Drop only bounded stale callbacks; equal timestamps remain valid for
+      // multiple feature frames captured at the same instant.
+      if (delta.isNegative && gapMinutes <= config.maxGapMinutes) {
+        return const [];
+      }
+
+      // A large jump in either direction means capture was interrupted or the
+      // wall clock moved. Reset and accept this frame as the new time origin so
+      // the gap is never counted as continuous sleep.
+      if (gapMinutes > config.maxGapMinutes) {
+        _resetSleepSession();
+      }
     }
     _lastFrameAtUtc = utc;
     final bucketStart = _bucketStartFor(utc);
