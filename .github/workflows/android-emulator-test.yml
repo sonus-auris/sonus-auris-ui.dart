@@ -6,7 +6,9 @@ name: Android emulator account, lifecycle, and recording tests
 # - real device-mic -> WAV capture, one-second segment rotation, and restart
 # - a host-driven Home transition while the microphone foreground service is live
 #
-# The same scripts can run locally or on KVM-capable cluster nodes.
+# API 30 through 36 covers the Android 11+ permission/background-execution era.
+# Emulator coverage proves app/OS contracts; OEM process killers, microphones,
+# thermals, and 24/72-hour endurance still require the physical-device matrix.
 
 on:
   push:
@@ -26,9 +28,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # API 34 matches the current physical acceptance phone generation;
-        # API 36 exercises the app's pinned target/compile SDK contract.
-        api-level: [34, 36]
+        # Every Android API generation from Android 11 (2020) through the
+        # current pinned compile/target contract is exercised independently.
+        api-level: [30, 31, 32, 33, 34, 35, 36]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -103,12 +105,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Functional end-to-end: real mic stream, WAV files, rapid rotations, recorder
-  # restart, and an actual Home/background/foreground round trip.
+  # Functional end-to-end: guest mic stream, WAV files, rapid rotations,
+  # recorder restart, and an actual Home/background/foreground round trip.
   recording-integration-test:
+    name: Recording/background integration (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
     # Hard cap so a stuck emulator/mic can never hang the job for hours.
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported, notification-permission transition, and newest API.
+        api-level: [30, 33, 36]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -150,9 +158,9 @@ jobs:
           # while exercising the real guest mic/plugin/WAV pipeline.
           QEMU_AUDIO_DRV: none
           SONUS_BACKGROUND_PROBE: '1'
-          BACKGROUND_EVIDENCE_DIR: ${{ github.workspace }}/background-recording-evidence
+          BACKGROUND_EVIDENCE_DIR: ${{ github.workspace }}/background-recording-evidence-api-${{ matrix.api-level }}
         with:
-          api-level: 34
+          api-level: ${{ matrix.api-level }}
           target: google_apis
           arch: x86_64
           force-avd-creation: false
@@ -172,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: background-recording-evidence
-          path: background-recording-evidence/**
+          name: background-recording-evidence-api-${{ matrix.api-level }}
+          path: background-recording-evidence-api-${{ matrix.api-level }}/**
           if-no-files-found: error
           retention-days: 14
