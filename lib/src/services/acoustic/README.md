@@ -28,8 +28,16 @@ ranking layer.
   peak amplitude, and clipping rate) every detector consumes.
 - **[audio_search_indexer.dart](audio_search_indexer.dart)** — bounded
   Shazam-style Fourier landmark extraction, independent overlapping description
-  documents, deterministic search terms, index-generation/source-revision
-  coordinates, and fail-closed local/derived/raw upload modes.
+  documents, deterministic local search terms, and immutable
+  index-generation/source-revision coordinates. Its historical
+  `toCloudDerivedPayload` projection is incomplete internal compatibility data,
+  not the public protocol message.
+- **[audio_search_artifact_batch.dart](audio_search_artifact_batch.dart)** — the
+  canonical cloud boundary. It builds a complete owner-free
+  `AudioSearchArtifactBatch`, adds deterministic landmark UUIDs and the exact
+  fingerprint parameter digest, strips SQL-only `search_terms`, enforces UUID,
+  duration, chronology, consent, and upload-mode constraints, and derives a
+  semantic idempotency key that excludes retry operation identity.
 - **[acoustic_pipeline.dart](acoustic_pipeline.dart)** — fans frames out to the
   enabled detectors (`AcousticDetectorFlags`) and collects their detections.
 - **[snore_detector.dart](snore_detector.dart)** — low, tonal, rhythmic bursts →
@@ -56,11 +64,18 @@ the compact summary to the segment metadata.
 ## Privacy and lifecycle rules
 
 - `localOnly` produces no cloud payload.
-- `derivedSearch` uploads descriptions, compact landmarks, and compatible
-  embeddings only after a separate derived-search consent receipt.
-- `rawAndDerived` still requires the independent raw-audio transfer policy;
-  this module does not contain object-store credentials or raw bytes.
+- `derivedSearch` uploads complete protocol batches containing descriptions,
+  compact landmarks, and compatible embeddings only after a separate
+  derived-search consent receipt.
+- `rawAndDerived` additionally requires at least one already-encrypted,
+  provider-neutral object reference and the independent raw-audio transfer
+  policy. This module never contains credentials or raw bytes.
 - Multiple simultaneous sounds retain distinct event IDs and may share an
   `overlapGroupId` without being collapsed.
-- Every cloud artifact is bound to an immutable index generation and positive
-  source revision so retries, reindexing, and tombstones remain deterministic.
+- Every cloud artifact is bound to an immutable index generation and positive,
+  recording-local source revision so retries, reindexing, and tombstones remain
+  deterministic.
+- Batch and event IDs admitted to the public protocol are canonical UUIDs.
+  Local provisional IDs must be resolved before cloud admission.
+- `createdAt` is immutable artifact creation time and must be preserved across
+  retries. Transport attempt time belongs in the sync envelope.
