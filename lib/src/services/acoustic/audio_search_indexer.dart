@@ -5,14 +5,15 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:fftea/fftea.dart';
 
+const int _peakPowerRatioScale = 1000000000;
+
 /// Cloud-upload policy for search artifacts.
-///
-/// Local analysis is always allowed after the user enables on-device analysis.
-/// A non-local mode additionally requires a separate derived-search consent
-/// receipt. Raw audio upload is controlled independently by the caller.
 enum AudioSearchUploadMode { localOnly, derivedSearch, rawAndDerived }
 
 /// Immutable parameters for one Fourier landmark compatibility space.
+///
+/// Floating-point thresholds are serialized as integer parts-per-billion so
+/// Dart, Rust, and JavaScript produce the same parameter digest.
 class FourierLandmarkConfig {
   const FourierLandmarkConfig({
     this.extractorRevision = 'sonus-landmark-v1',
@@ -47,6 +48,9 @@ class FourierLandmarkConfig {
   final int maximumSamples;
   final int maximumFrames;
   final int maximumLandmarks;
+
+  int get minimumPeakPowerRatioPpb =>
+      (minimumPeakPowerRatio * _peakPowerRatioScale).round();
 
   void validate() {
     if (extractorRevision.trim().isEmpty ||
@@ -85,7 +89,9 @@ class FourierLandmarkConfig {
     }
     if (!minimumPeakPowerRatio.isFinite ||
         minimumPeakPowerRatio <= 0 ||
-        minimumPeakPowerRatio > 1) {
+        minimumPeakPowerRatio > 1 ||
+        minimumPeakPowerRatioPpb < 1 ||
+        minimumPeakPowerRatioPpb > _peakPowerRatioScale) {
       throw ArgumentError.value(
         minimumPeakPowerRatio,
         'minimumPeakPowerRatio',
@@ -100,29 +106,32 @@ class FourierLandmarkConfig {
       throw ArgumentError('invalid target frame range');
     }
     if (maximumSamples < fftSize ||
+        maximumSamples > 16000 * 60 * 5 ||
         maximumFrames < 1 ||
-        maximumLandmarks < 1) {
-      throw ArgumentError('resource limits must be positive');
+        maximumFrames > 10000 ||
+        maximumLandmarks < 1 ||
+        maximumLandmarks > 200000) {
+      throw ArgumentError('resource limits are invalid');
     }
   }
 
-  String get parameterDigest {
-    final canonical = [
-      extractorRevision,
-      sampleRateHz,
-      fftSize,
-      hopSize,
-      minFrequencyHz,
-      maxFrequencyHz,
-      peaksPerFrame,
-      peakNeighborhoodBins,
-      minimumPeakPowerRatio.toStringAsPrecision(17),
-      fanout,
-      minimumTargetDeltaFrames,
-      maximumTargetDeltaFrames,
-    ].join('|');
-    return sha256.convert(utf8.encode(canonical)).toString();
-  }
+  String get canonicalParameters => <Object>[
+    extractorRevision,
+    sampleRateHz,
+    fftSize,
+    hopSize,
+    minFrequencyHz,
+    maxFrequencyHz,
+    peaksPerFrame,
+    peakNeighborhoodBins,
+    minimumPeakPowerRatioPpb,
+    fanout,
+    minimumTargetDeltaFrames,
+    maximumTargetDeltaFrames,
+  ].join('|');
+
+  String get parameterDigest =>
+      sha256.convert(utf8.encode(canonicalParameters)).toString();
 }
 
 /// A compact Shazam-style spectral peak-pair posting.
@@ -156,10 +165,7 @@ class AudioSearchLandmark {
   };
 }
 
-/// One independently searchable auditory event layer.
-///
-/// Multiple instances may overlap the same recording interval. For example, a
-/// spoken sentence, road noise, and a metallic rattle remain separate layers.
+/// One independently searchable timestamped description layer.
 class AudioDescriptionIndexDocument {
   AudioDescriptionIndexDocument({
     required this.eventId,
@@ -353,16 +359,14 @@ class OnDeviceAudioSearchIndex {
   final List<AudioDescriptionIndexDocument> descriptions;
   final List<AudioSearchLandmark> landmarks;
 
-  /// Produces derived cloud artifacts only when the separate search consent is
-  /// present. Local-only mode deliberately returns `null` so callers cannot
-  /// accidentally enqueue local descriptions or fingerprints for upload.
+  /// Local-only mode returns no cloud payload. Cloud-bound derived data always
+  /// requires a separate derived-search consent receipt.
   Map<String, Object?>? toCloudDerivedPayload({
     required AudioSearchUploadMode uploadMode,
     String? consentReceiptId,
   }) {
     if (uploadMode == AudioSearchUploadMode.localOnly) return null;
     _requireBounded(consentReceiptId ?? '', 'consentReceiptId', 160);
-    final privacyScope = 'cloud_search';
     return <String, Object?>{
       'recording_id': recordingId,
       'index_generation': indexGeneration,
@@ -376,7 +380,7 @@ class OnDeviceAudioSearchIndex {
       'event_layers': descriptions
           .map(
             (document) => document.toJson(
-              privacyScope: privacyScope,
+              privacyScope: 'cloud_search',
               provenance: 'on_device',
               consentReceiptId: consentReceiptId,
             ),
@@ -390,9 +394,6 @@ class OnDeviceAudioSearchIndex {
 }
 
 /// Extracts compact landmark hashes from a mono normalized waveform.
-///
-/// The extractor stores peak-pair hashes and time offsets, not FFT matrices.
-/// One instance caches the FFT plan and Hann window and can be reused.
 class FourierLandmarkExtractor {
   FourierLandmarkExtractor(this.config)
     : _fft = FFT(config.fftSize),
@@ -418,8 +419,9 @@ class FourierLandmarkExtractor {
         );
       }
     }
-    if (samples.length < config.fftSize) return const <AudioSearchLandmark>[];
-
+    if (samples.length < config.fftSize) {
+      return const <AudioSearchLandmark>[];
+    }
     final frameCount =
         ((samples.length - config.fftSize) ~/ config.hopSize) + 1;
     if (frameCount > config.maximumFrames) {
@@ -431,48 +433,38 @@ class FourierLandmarkExtractor {
       (frameIndex) => _extractFramePeaks(samples, frameIndex),
       growable: false,
     );
-    final parameterDigest = config.parameterDigest;
     final landmarks = <AudioSearchLandmark>[];
     final dedupe = <String>{};
-
     for (var anchorFrame = 0; anchorFrame < peaksByFrame.length; anchorFrame++) {
-      final anchors = peaksByFrame[anchorFrame];
-      if (anchors.isEmpty) continue;
-      for (final anchor in anchors) {
+      for (final anchor in peaksByFrame[anchorFrame]) {
         final targets = <_PeakTarget>[];
+        final firstFrame = anchorFrame + config.minimumTargetDeltaFrames;
         final lastFrame = math.min(
           peaksByFrame.length - 1,
           anchorFrame + config.maximumTargetDeltaFrames,
         );
-        for (
-          var targetFrame = anchorFrame + config.minimumTargetDeltaFrames;
-          targetFrame <= lastFrame;
-          targetFrame++
-        ) {
+        for (var targetFrame = firstFrame;
+            targetFrame <= lastFrame;
+            targetFrame++) {
           final deltaFrames = targetFrame - anchorFrame;
           for (final peak in peaksByFrame[targetFrame]) {
-            targets.add(
-              _PeakTarget(
-                peak: peak,
-                deltaFrames: deltaFrames,
-              ),
-            );
+            targets.add(_PeakTarget(peak: peak, deltaFrames: deltaFrames));
           }
         }
         targets.sort((left, right) {
           final byDelta = left.deltaFrames.compareTo(right.deltaFrames);
           if (byDelta != 0) return byDelta;
           final byPower = right.peak.power.compareTo(left.peak.power);
-          if (byPower != 0) return byPower;
-          return left.peak.bin.compareTo(right.peak.bin);
+          return byPower != 0
+              ? byPower
+              : left.peak.bin.compareTo(right.peak.bin);
         });
-
         for (final target in targets.take(config.fanout)) {
-          final deltaTimeMs = _samplesToMilliseconds(
-            target.deltaFrames * config.hopSize,
-          );
           final anchorOffsetMs = _samplesToMilliseconds(
             anchorFrame * config.hopSize,
+          );
+          final deltaTimeMs = _samplesToMilliseconds(
+            target.deltaFrames * config.hopSize,
           );
           final hashHex = _hashLandmark(
             anchor.bin,
@@ -485,7 +477,7 @@ class FourierLandmarkExtractor {
           landmarks.add(
             AudioSearchLandmark(
               extractorRevision: config.extractorRevision,
-              parameterDigest: parameterDigest,
+              parameterDigest: config.parameterDigest,
               hashHex: hashHex,
               anchorOffsetMs: anchorOffsetMs,
               anchorFrequencyBin: anchor.bin,
@@ -499,7 +491,6 @@ class FourierLandmarkExtractor {
         }
       }
     }
-
     landmarks.sort((left, right) {
       final byOffset = left.anchorOffsetMs.compareTo(right.anchorOffsetMs);
       if (byOffset != 0) return byOffset;
@@ -508,8 +499,9 @@ class FourierLandmarkExtractor {
       final byAnchor = left.anchorFrequencyBin.compareTo(
         right.anchorFrequencyBin,
       );
-      if (byAnchor != 0) return byAnchor;
-      return left.targetFrequencyBin.compareTo(right.targetFrequencyBin);
+      return byAnchor != 0
+          ? byAnchor
+          : left.targetFrequencyBin.compareTo(right.targetFrequencyBin);
     });
     return List<AudioSearchLandmark>.unmodifiable(landmarks);
   }
@@ -529,8 +521,10 @@ class FourierLandmarkExtractor {
     for (var index = 0; index < config.fftSize; index++) {
       windowed[index] = (samples[start + index] - mean) * _window[index];
     }
-    final spectrum = _fft.realFft(windowed).discardConjugates();
-    final power = spectrum.squareMagnitudes();
+    final power = _fft
+        .realFft(windowed)
+        .discardConjugates()
+        .squareMagnitudes();
     final minBin = math.max(
       1,
       (config.minFrequencyHz * config.fftSize / config.sampleRateHz).ceil(),
@@ -551,28 +545,18 @@ class FourierLandmarkExtractor {
     for (var bin = minBin; bin <= maxBin; bin++) {
       final candidatePower = power[bin];
       if (candidatePower < threshold) continue;
-      final neighborhoodStart = math.max(
-        minBin,
-        bin - config.peakNeighborhoodBins,
-      );
-      final neighborhoodEnd = math.min(
-        maxBin,
-        bin + config.peakNeighborhoodBins,
-      );
-      var localMaximum = true;
-      for (
-        var neighbor = neighborhoodStart;
-        neighbor <= neighborhoodEnd;
-        neighbor++
-      ) {
+      final first = math.max(minBin, bin - config.peakNeighborhoodBins);
+      final last = math.min(maxBin, bin + config.peakNeighborhoodBins);
+      var isLocalMaximum = true;
+      for (var neighbor = first; neighbor <= last; neighbor++) {
         if (neighbor == bin) continue;
         if (power[neighbor] > candidatePower ||
             (power[neighbor] == candidatePower && neighbor < bin)) {
-          localMaximum = false;
+          isLocalMaximum = false;
           break;
         }
       }
-      if (localMaximum) {
+      if (isLocalMaximum) {
         candidates.add(_SpectralPeak(bin: bin, power: candidatePower));
       }
     }
@@ -599,8 +583,6 @@ class FourierLandmarkExtractor {
   String _hashLandmark(int anchorBin, int targetBin, int deltaFrames) {
     final canonical = '${config.extractorRevision}|${config.sampleRateHz}|'
         '${config.fftSize}|$anchorBin|$targetBin|$deltaFrames';
-    // 64 bits are compact enough for postings while the algorithm revision and
-    // time-offset vote cluster make accidental collisions fail closed.
     return sha256.convert(utf8.encode(canonical)).toString().substring(0, 16);
   }
 
@@ -609,10 +591,6 @@ class FourierLandmarkExtractor {
 
   static Float64List _hann(int length) {
     final window = Float64List(length);
-    if (length == 1) {
-      window[0] = 1;
-      return window;
-    }
     for (var index = 0; index < length; index++) {
       window[index] =
           0.5 *
