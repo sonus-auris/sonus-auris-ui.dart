@@ -24,12 +24,12 @@ void main() {
   );
   const builder = AudioSearchArtifactBatchBuilder(config);
 
-  OnDeviceAudioSearchIndex index() => const OnDeviceAudioSearchIndex(
+  OnDeviceAudioSearchIndex index() => OnDeviceAudioSearchIndex(
         recordingId: recordingId,
         indexGeneration: 'generation-2026-09-08',
         sourceRevision: 7,
-        descriptions: <AudioDescriptionIndexDocument>[],
-        landmarks: <AudioSearchLandmark>[],
+        descriptions: const <AudioDescriptionIndexDocument>[],
+        landmarks: const <AudioSearchLandmark>[],
       );
 
   Map<String, Object?> build({
