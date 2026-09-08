@@ -116,7 +116,7 @@ class AudioSearchArtifactBatchBuilder {
       event.remove('search_terms');
       event['retention_expires_at'] = retention;
       event['created_at'] = createdAtText;
-      return Map<String, Object?>.unmodifiable(event);
+      return event;
     }).toList(growable: false);
 
     final landmarkIds = <String>{};
@@ -144,7 +144,7 @@ class AudioSearchArtifactBatchBuilder {
       if (!landmarkIds.add(landmarkId)) {
         throw ArgumentError('duplicate landmark identity');
       }
-      return Map<String, Object?>.unmodifiable(<String, Object?>{
+      return <String, Object?>{
         'landmark_id': landmarkId,
         'recording_id': index.recordingId,
         'fingerprint_version': landmark.extractorRevision,
@@ -155,20 +155,8 @@ class AudioSearchArtifactBatchBuilder {
         'anchor_frequency_bin': landmark.anchorFrequencyBin,
         'target_frequency_bin': landmark.targetFrequencyBin,
         'delta_time_ms': landmark.deltaTimeMs,
-      });
+      };
     }).toList(growable: false);
-
-    final fingerprintAlgorithm = <String, Object?>{
-      'algorithm_id': 'sonus-landmark',
-      'version': fingerprintConfig.extractorRevision,
-      'parameters_sha256': fingerprintConfig.parameterDigest,
-      'sample_rate_hz': fingerprintConfig.sampleRateHz,
-      'window_size_samples': fingerprintConfig.fftSize,
-      'hop_size_samples': fingerprintConfig.hopSize,
-      'fanout': fingerprintConfig.fanout,
-      'min_frequency_hz': fingerprintConfig.minFrequencyHz,
-      'max_frequency_hz': fingerprintConfig.maxFrequencyHz,
-    };
 
     final payloadWithoutOperationIdentity = <String, Object?>{
       'recording_id': index.recordingId,
@@ -177,33 +165,44 @@ class AudioSearchArtifactBatchBuilder {
       'consent_receipt_id': consentReceiptId,
       'index_generation': index.indexGeneration,
       'source_revision': index.sourceRevision,
-      'audio_objects': _freezeMaps(audioObjects),
-      'fingerprint_algorithm': fingerprintAlgorithm,
+      'audio_objects': audioObjects,
+      'fingerprint_algorithm': <String, Object?>{
+        'algorithm_id': 'sonus-landmark',
+        'version': fingerprintConfig.extractorRevision,
+        'parameters_sha256': fingerprintConfig.parameterDigest,
+        'sample_rate_hz': fingerprintConfig.sampleRateHz,
+        'window_size_samples': fingerprintConfig.fftSize,
+        'hop_size_samples': fingerprintConfig.hopSize,
+        'fanout': fingerprintConfig.fanout,
+        'min_frequency_hz': fingerprintConfig.minFrequencyHz,
+        'max_frequency_hz': fingerprintConfig.maxFrequencyHz,
+      },
       'event_layers': eventLayers,
       'landmarks': landmarks,
-      'embeddings': _freezeMaps(embeddings),
-      'tombstones': _freezeMaps(tombstones),
+      'embeddings': embeddings,
+      'tombstones': tombstones,
       'created_at': createdAtText,
     };
+    final frozenPayload = _deepFreeze(payloadWithoutOperationIdentity)
+        as Map<String, Object?>;
     final idempotencyKey = sha256
         .convert(
-          utf8.encode(
-            jsonEncode(_canonicalize(payloadWithoutOperationIdentity)),
-          ),
+          utf8.encode(jsonEncode(_canonicalize(frozenPayload))),
         )
         .toString();
     if (!_sha256Pattern.hasMatch(idempotencyKey)) {
       throw StateError('idempotency digest is not canonical SHA-256');
     }
 
-    return Map<String, Object?>.unmodifiable(<String, Object?>{
-      'message_type': 'artifact_batch',
-      'protocol': _protocol,
-      'protocol_version': _protocolVersion,
-      'batch_id': batchId,
-      ...payloadWithoutOperationIdentity,
-      'idempotency_key': idempotencyKey,
-    });
+    return _deepFreeze(<String, Object?>{
+          'message_type': 'artifact_batch',
+          'protocol': _protocol,
+          'protocol_version': _protocolVersion,
+          'batch_id': batchId,
+          ...frozenPayload,
+          'idempotency_key': idempotencyKey,
+        })
+        as Map<String, Object?>;
   }
 }
 
@@ -213,15 +212,26 @@ String _uploadModeWire(AudioSearchUploadMode uploadMode) => switch (uploadMode) 
   AudioSearchUploadMode.rawAndDerived => 'raw_and_derived',
 };
 
-List<Map<String, Object?>> _freezeMaps(
-  List<Map<String, Object?>> values,
-) => List<Map<String, Object?>>.unmodifiable(
-  values.map(
-    (value) => Map<String, Object?>.unmodifiable(
-      Map<String, Object?>.of(value),
-    ),
-  ),
-);
+Object? _deepFreeze(Object? value) {
+  if (value is Map) {
+    final copy = <String, Object?>{};
+    for (final entry in value.entries) {
+      if (entry.key is! String) {
+        throw ArgumentError('protocol payload maps require string keys');
+      }
+      copy[entry.key as String] = _deepFreeze(entry.value);
+    }
+    return Map<String, Object?>.unmodifiable(copy);
+  }
+  if (value is List) {
+    return List<Object?>.unmodifiable(value.map(_deepFreeze));
+  }
+  if (value == null || value is String || value is bool || value is int) {
+    return value;
+  }
+  if (value is double && value.isFinite) return value;
+  throw ArgumentError('protocol payload contains an unsupported value');
+}
 
 Object? _canonicalize(Object? value) {
   if (value is Map) {
