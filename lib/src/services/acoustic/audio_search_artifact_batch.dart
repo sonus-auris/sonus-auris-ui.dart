@@ -7,6 +7,26 @@ import 'audio_search_indexer.dart';
 
 const String _protocol = 'sonus.audio-search';
 const int _protocolVersion = 1;
+const Set<String> _forbiddenCloudFieldNames = <String>{
+  'account_id',
+  'user_id',
+  'owner_id',
+  'tenant_id',
+  'access_key',
+  'access_key_id',
+  'secret_access_key',
+  'session_token',
+  'credential',
+  'credentials',
+  'presigned_url',
+  'signed_url',
+  'bearer_url',
+  'decryption_key',
+  'raw_audio',
+  'plaintext_audio',
+  'audio_bytes',
+  'payload',
+};
 final RegExp _uuidPattern = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
   caseSensitive: false,
@@ -183,8 +203,10 @@ class AudioSearchArtifactBatchBuilder {
       'tombstones': tombstones,
       'created_at': createdAtText,
     };
-    final frozenPayload = _deepFreeze(payloadWithoutOperationIdentity)
-        as Map<String, Object?>;
+    final frozenPayload = _deepFreeze(
+      payloadWithoutOperationIdentity,
+      'artifact_batch',
+    ) as Map<String, Object?>;
     final idempotencyKey = sha256
         .convert(
           utf8.encode(jsonEncode(_canonicalize(frozenPayload))),
@@ -194,15 +216,17 @@ class AudioSearchArtifactBatchBuilder {
       throw StateError('idempotency digest is not canonical SHA-256');
     }
 
-    return _deepFreeze(<String, Object?>{
-          'message_type': 'artifact_batch',
-          'protocol': _protocol,
-          'protocol_version': _protocolVersion,
-          'batch_id': batchId,
-          ...frozenPayload,
-          'idempotency_key': idempotencyKey,
-        })
-        as Map<String, Object?>;
+    return _deepFreeze(
+      <String, Object?>{
+        'message_type': 'artifact_batch',
+        'protocol': _protocol,
+        'protocol_version': _protocolVersion,
+        'batch_id': batchId,
+        ...frozenPayload,
+        'idempotency_key': idempotencyKey,
+      },
+      'artifact_batch',
+    ) as Map<String, Object?>;
   }
 }
 
@@ -212,25 +236,35 @@ String _uploadModeWire(AudioSearchUploadMode uploadMode) => switch (uploadMode) 
   AudioSearchUploadMode.rawAndDerived => 'raw_and_derived',
 };
 
-Object? _deepFreeze(Object? value) {
+Object? _deepFreeze(Object? value, String field) {
   if (value is Map) {
     final copy = <String, Object?>{};
     for (final entry in value.entries) {
       if (entry.key is! String) {
-        throw ArgumentError('protocol payload maps require string keys');
+        throw ArgumentError('$field maps require string keys');
       }
-      copy[entry.key as String] = _deepFreeze(entry.value);
+      final key = entry.key as String;
+      if (_forbiddenCloudFieldNames.contains(key.toLowerCase())) {
+        throw ArgumentError(
+          '$field.$key is forbidden in a client-created audio-search artifact',
+        );
+      }
+      copy[key] = _deepFreeze(entry.value, '$field.$key');
     }
     return Map<String, Object?>.unmodifiable(copy);
   }
   if (value is List) {
-    return List<Object?>.unmodifiable(value.map(_deepFreeze));
+    return List<Object?>.unmodifiable(
+      value.indexed.map(
+        (entry) => _deepFreeze(entry.$2, '$field[${entry.$1}]'),
+      ),
+    );
   }
   if (value == null || value is String || value is bool || value is int) {
     return value;
   }
   if (value is double && value.isFinite) return value;
-  throw ArgumentError('protocol payload contains an unsupported value');
+  throw ArgumentError('$field contains an unsupported protocol value');
 }
 
 Object? _canonicalize(Object? value) {
