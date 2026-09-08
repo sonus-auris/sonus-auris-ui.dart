@@ -96,8 +96,8 @@ void main() {
     expect(payload['audio_objects'], isEmpty);
     expect(payload['embeddings'], isEmpty);
     expect(payload['tombstones'], isEmpty);
-    expect(payload, isNot(contains('account_id')));
-    expect(payload, isNot(contains('user_id')));
+    expect(payload.containsKey('account_id'), isFalse);
+    expect(payload.containsKey('user_id'), isFalse);
     expect(
       payload['idempotency_key'],
       matches(RegExp(r'^[0-9a-f]{64}$')),
@@ -114,7 +114,7 @@ void main() {
     expect(event['event_id'], eventId);
     expect(event['created_at'], '2026-09-08T12:00:00.000Z');
     expect(event['retention_expires_at'], '2026-10-08T12:00:00.000Z');
-    expect(event, isNot(contains('search_terms')));
+    expect(event.containsKey('search_terms'), isFalse);
 
     final landmark = ((payload['landmarks']! as List).single as Map)
         .cast<String, Object?>();
