@@ -9,7 +9,7 @@
   },
   "authority": {
     "repository": "sonus-auris/sonus-auris-interfaces",
-    "commit": "a362cbaf28d3a8f25460aff7fbf071c5f28b06dd",
+    "commit": "aba4ed713c8080778b67e64efc3bdaae11306f52",
     "admissionManifest": "contract-admission/audio-search-tjsv.json",
     "consumeCompleteAuthorityInventory": true,
     "precedence": "none",
