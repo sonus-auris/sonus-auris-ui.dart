@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../platform/runtime_platform.dart';
+import 'on_device_speech_audio_policy.dart';
 
 class OnDeviceTranscriptionResult {
   const OnDeviceTranscriptionResult({this.text, this.error});
@@ -31,8 +32,10 @@ class OnDeviceTranscriptionResult {
 ///   * `transcribe` { pcm: Uint8List, sampleRate: int, channels: int }
 ///       → { text: String } | null
 ///
-/// All methods fail soft (return null/false) so a missing model or platform
-/// error never breaks capture or analysis.
+/// Clips are admitted only when they are complete mono/stereo PCM16 frames at
+/// 8–48 kHz and at most 60 seconds long. All methods fail soft (return
+/// null/false) so a missing model or platform error never breaks capture or
+/// analysis.
 class OnDeviceSpeechClient {
   OnDeviceSpeechClient({
     MethodChannel? channel,
@@ -95,9 +98,14 @@ class OnDeviceSpeechClient {
             'On-device speech recognition is not supported on this platform.',
       );
     }
-    if (pcm16.isEmpty) {
-      return const OnDeviceTranscriptionResult(
-        error: 'The voice clip was empty.',
+    final rejection = OnDeviceSpeechAudioPolicy.validate(
+      pcmByteCount: pcm16.length,
+      sampleRate: sampleRate,
+      channels: channels,
+    );
+    if (rejection != null) {
+      return OnDeviceTranscriptionResult(
+        error: OnDeviceSpeechAudioPolicy.userMessage(rejection),
       );
     }
     try {

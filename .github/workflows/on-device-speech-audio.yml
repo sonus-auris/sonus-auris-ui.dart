@@ -1,0 +1,43 @@
+name: On-device speech PCM contract
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ios/Runner/AppDelegate.swift'
+      - 'scripts/test-on-device-speech-audio.sh'
+      - 'tests/swift/on_device_speech_audio_test_main.swift'
+      - '.github/workflows/on-device-speech-audio.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ios/Runner/AppDelegate.swift'
+      - 'scripts/test-on-device-speech-audio.sh'
+      - 'tests/swift/on_device_speech_audio_test_main.swift'
+      - '.github/workflows/on-device-speech-audio.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: on-device-speech-audio-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-contract:
+    name: Validate PCM16 frames and RIFF output
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Record compiler evidence
+        run: swiftc --version
+
+      - name: Run Foundation-only audio policy tests
+        run: bash scripts/test-on-device-speech-audio.sh
