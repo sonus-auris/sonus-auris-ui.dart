@@ -4,15 +4,13 @@
 # Output: build/app/outputs/flutter-apk/app-release.apk
 # Symbols: build/symbols/ (retain beside the corresponding release)
 #
-# This uses the same upload keystore and public production configuration as the
-# Play AAB. It is intended for controlled physical-device acceptance before the
-# Play internal track is ready. If Google Play App Signing later serves a build
-# signed by a different app-signing certificate, uninstall this sideloaded build
-# before installing from Play.
+# This uses the same upload keystore and public production configuration as the Play AAB. It is intended for controlled physical-device acceptance before the Play internal track is ready. If Google Play App Signing later serves a build signed by a different app-signing certificate, uninstall this sideloaded build before installing from Play.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
+
+python3 scripts/check_legal_assets.py --release
 
 if [[ ! -f android/key.properties ]]; then
   echo "android/key.properties is missing; refusing to create an unsigned or debug-signed release APK." >&2
