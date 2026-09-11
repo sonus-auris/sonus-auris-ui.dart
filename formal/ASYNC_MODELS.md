@@ -153,8 +153,13 @@ npx --yes --package="$QUINT_PACKAGE" quint verify \
 
 ### Expected-failure convention
 
-Both models are **faithful transliterations of the shipped Dart, defects
-included**. That means the useful output is a counterexample, not a green tick.
+The models in this historical expected-failure section are **faithful
+transliterations of the pre-hardening Dart, defects included**. They remain as
+counterexample regression fixtures. Current shipped connection safety is
+modeled separately by `rust_presence_lifecycle.qnt` and
+`supabase_realtime_lifecycle.qnt`; their invariants are expected to pass.
+For the historical models, the useful output is a counterexample, not a green
+tick.
 Each manifest therefore splits its properties into two lists:
 
 - `invariants` — expected to **pass**. This is the regression guard: everything
@@ -187,7 +192,8 @@ unconfigured
 
 Every socket carries a monotone **epoch**. The single organising question is
 whether a callback created in epoch N is allowed to mutate state that epoch N+1
-now owns. In all three shipped clients the answer is yes, in several places.
+now owns. In all three pre-hardening clients the answer was yes; the current
+generation-scoped reducers make those events stutter.
 
 ## State space (10 lines)
 
@@ -250,7 +256,7 @@ live socket; a closed client has no current channel; a pending reconnect timer
 implies a configured client.
 
 **`realtime_connection_safety`** — `domain_bounds` plus the four things the
-shipped clients already get right: the dial allocator never reuses an epoch id;
+pre-hardening clients already got right: the dial allocator never reused an epoch id;
 a socket is never bound while a dial for the same epoch is still resolving; the
 backoff exponent never exceeds its documented ceiling; the scheduled delay never
 exceeds `_maxReconnectDelay`. This is the CI regression guard.

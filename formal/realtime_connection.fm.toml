@@ -1,11 +1,9 @@
 # Provisional manifest consumed directly by GitHub Actions until DEN-565 lands.
 #
-# NOTE ON EXPECTED FAILURES: this model is a faithful transliteration of the
-# shipped Dart, defects included. `realtime_connection_safety` is the only
-# entry in `invariants` that is expected to pass. The seven entries in
-# `defect_invariants` are expected to produce counterexamples; CI should treat
-# a PASS there as the signal that a fix landed and the entry should be promoted
-# into `invariants`. See formal/ASYNC_MODELS.md.
+# HISTORICAL COUNTEREXAMPLE MODEL: this is a faithful transliteration of the
+# pre-reducer Dart. Its expected failures remain fixtures for the race classes
+# the shipped reducers now exclude. Current implementation claims are modeled
+# separately by rust_presence_lifecycle.qnt and supabase_realtime_lifecycle.qnt.
 schema_version = 1
 project = "sonus-auris-flutter.dart"
 model = "realtime-connection-epoch-guard-v1"
@@ -142,22 +140,21 @@ targets = [
   "test/supabase_device_presence_client_test.dart",
   "test/rust_device_presence_client_test.dart",
 ]
-status = "defect-witnessing-only"
+status = "historical-pre-hardening-counterexample-regression"
 implemented_claims = [
   "monotonic-connection-epoch-allocation",
   "exponential-backoff-schedule-shape",
   "join-reply-resets-the-exponent",
   "close-clears-the-current-channel-and-timer",
-]
-remaining_claims = [
   "epoch-guard-every-channel-ready-callback",
   "epoch-guard-every-stream-subscription-callback",
-  "assign-_channel-before-awaiting-endpoint-resolution",
-  "make-_open-single-flight-with-an-in-flight-future",
-  "leave-the-pending-reconnect-timer-alone-on-caller-initiated-dials",
-  "add-a-join-handshake-timeout-with-its-own-disconnect-path",
-  "reset-_reconnectAttempt-in-close",
-  "deduplicate-_handleDisconnect-per-socket-failure",
+  "make-rust-open-single-flight-with-an-in-flight-future",
+  "leave-the-pending-reconnect-timer-alone-on-telemetry-publish",
+  "bound-the-join-handshake-with-an-authentication-timeout",
+  "reset-backoff-on-explicit-close",
+  "deduplicate-disconnect-per-socket-generation",
+]
+remaining_claims = [
   "add-jitter-to-the-backoff-delay",
   "replay-manifest-generated-ITF-through-a-fake-WebSocketChannel",
 ]

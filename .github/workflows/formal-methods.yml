@@ -42,6 +42,9 @@ on:
       - 'lib/src/services/segment_index.dart'
       - 'lib/src/services/s3_storage_client.dart'
       - 'lib/src/services/sound_recorder_backend_client.dart'
+      - 'lib/src/services/rust_device_presence_client.dart'
+      - 'lib/src/services/rust_presence_lifecycle.dart'
+      - 'lib/src/services/supabase_realtime_lifecycle.dart'
       - 'lib/src/retention/local_retention_policy.dart'
       - 'lib/src/services/capture_resume_coordinator.dart'
       - 'lib/src/services/segment_recorder.dart'
@@ -63,6 +66,9 @@ on:
       - 'lib/src/services/segment_index.dart'
       - 'lib/src/services/s3_storage_client.dart'
       - 'lib/src/services/sound_recorder_backend_client.dart'
+      - 'lib/src/services/rust_device_presence_client.dart'
+      - 'lib/src/services/rust_presence_lifecycle.dart'
+      - 'lib/src/services/supabase_realtime_lifecycle.dart'
       - 'lib/src/retention/local_retention_policy.dart'
       - 'lib/src/services/capture_resume_coordinator.dart'
       - 'lib/src/services/segment_recorder.dart'
@@ -137,6 +143,14 @@ jobs:
             2>&1 | tee .formal-artifacts/typecheck/capture-lifecycle.log || status=$?
           npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/capture_lifecycle_test.qnt \
             2>&1 | tee .formal-artifacts/typecheck/capture-lifecycle-test.log || status=$?
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/rust_presence_lifecycle.qnt \
+            2>&1 | tee .formal-artifacts/typecheck/rust-presence-lifecycle.log || status=$?
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/rust_presence_lifecycle_test.qnt \
+            2>&1 | tee .formal-artifacts/typecheck/rust-presence-lifecycle-test.log || status=$?
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/supabase_realtime_lifecycle.qnt \
+            2>&1 | tee .formal-artifacts/typecheck/supabase-realtime-lifecycle.log || status=$?
+          npx --yes --package="$QUINT_PACKAGE" quint typecheck formal/supabase_realtime_lifecycle_test.qnt \
+            2>&1 | tee .formal-artifacts/typecheck/supabase-realtime-lifecycle-test.log || status=$?
           exit "$status"
 
       - name: Run deterministic state-machine traces
@@ -155,6 +169,18 @@ jobs:
             --match='.*Test$' \
             --out-itf='.formal-artifacts/tests/capture-{test}-{seq}.itf.json' \
             2>&1 | tee .formal-artifacts/tests/capture-quint-test.log
+          npx --yes --package="$QUINT_PACKAGE" quint test \
+            formal/rust_presence_lifecycle_test.qnt \
+            --main=rust_presence_lifecycle_test \
+            --match='.*Test$' \
+            --out-itf='.formal-artifacts/tests/rust-presence-{test}-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/tests/rust-presence-quint-test.log
+          npx --yes --package="$QUINT_PACKAGE" quint test \
+            formal/supabase_realtime_lifecycle_test.qnt \
+            --main=supabase_realtime_lifecycle_test \
+            --match='.*Test$' \
+            --out-itf='.formal-artifacts/tests/supabase-realtime-{test}-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/tests/supabase-realtime-quint-test.log
 
       - name: Simulate invariants and reach critical states
         run: |
@@ -192,6 +218,28 @@ jobs:
               paused_reached \
               failed_reached \
             2>&1 | tee .formal-artifacts/simulation/capture-quint-run.log
+          npx --yes --package="$QUINT_PACKAGE" quint run \
+            formal/rust_presence_lifecycle.qnt \
+            --main=rust_presence_lifecycle \
+            --max-samples=10000 \
+            --max-steps=25 \
+            --invariant=lifecycle_safety \
+            --witnesses \
+              authenticated_connection_reached \
+              retry_wait_reached \
+              terminal_close_reached \
+            2>&1 | tee .formal-artifacts/simulation/rust-presence-quint-run.log
+          npx --yes --package="$QUINT_PACKAGE" quint run \
+            formal/supabase_realtime_lifecycle.qnt \
+            --main=supabase_realtime_lifecycle \
+            --max-samples=10000 \
+            --max-steps=25 \
+            --invariant=supabase_realtime_safety \
+            --witnesses \
+              authenticated_connection_reached \
+              authentication_timeout_reached \
+              terminal_close_reached \
+            2>&1 | tee .formal-artifacts/simulation/supabase-realtime-quint-run.log
 
       - name: Every declared witness must be reachable
         run: |
@@ -240,6 +288,20 @@ jobs:
             --invariant=capture_lifecycle_safety \
             --out-itf='.formal-artifacts/verify/capture-counterexample-{seq}.itf.json' \
             2>&1 | tee .formal-artifacts/verify/capture-quint-verify.log
+          npx --yes --package="$QUINT_PACKAGE" quint verify \
+            formal/rust_presence_lifecycle.qnt \
+            --main=rust_presence_lifecycle \
+            --max-steps=12 \
+            --invariant=lifecycle_safety \
+            --out-itf='.formal-artifacts/verify/rust-presence-counterexample-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/verify/rust-presence-quint-verify.log
+          npx --yes --package="$QUINT_PACKAGE" quint verify \
+            formal/supabase_realtime_lifecycle.qnt \
+            --main=supabase_realtime_lifecycle \
+            --max-steps=12 \
+            --invariant=supabase_realtime_safety \
+            --out-itf='.formal-artifacts/verify/supabase-realtime-counterexample-{seq}.itf.json' \
+            2>&1 | tee .formal-artifacts/verify/supabase-realtime-quint-verify.log
 
       - name: Record verification inputs
         if: always()
@@ -258,7 +320,13 @@ jobs:
               formal/segment_lifecycle_test.qnt \
               formal/capture_lifecycle.qnt \
               formal/capture_lifecycle_test.qnt \
+              formal/rust_presence_lifecycle.qnt \
+              formal/rust_presence_lifecycle_test.qnt \
+              formal/supabase_realtime_lifecycle.qnt \
+              formal/supabase_realtime_lifecycle_test.qnt \
               lib/src/app/capture_lifecycle_machine.dart \
+              lib/src/services/rust_presence_lifecycle.dart \
+              lib/src/services/supabase_realtime_lifecycle.dart \
               formal/retention_journal_model.py \
               formal/ci/quint_ci.py \
               formal/RETENTION_PROCEDURE.md

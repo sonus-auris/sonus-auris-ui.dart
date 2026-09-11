@@ -1,27 +1,6 @@
-// Covers the Rust presence fallback client: the pure URL/payload helpers
-// (unchanged from the original suite) plus the behaviour of the long-lived
-// socket — endpoint resolution, the `authenticate` frame gated on
-// `channel.ready`, the 25s heartbeat, the roster snapshots, the bounded
-// exponential reconnect backoff, and teardown.
-//
-// Each known defect appears twice: a `skip:`ed test stating the behaviour the
-// client *should* have (delete the `skip:` when the fix lands), and a live test
-// pinning today's behaviour behind a `// TODO(DEFECT-n)` so a fix cannot land
-// unnoticed.
-//
-// Expected to FAIL against the current code (currently skipped):
-//   * DEFECT-1  `close()` never clears `_reconnectAttempt`, so a brand new
-//               session inherits the previous session's backoff exponent.
-//   * DEFECT-2  a single transport failure reported through both
-//               `stream.onError` and `channel.ready`'s `onError` advances the
-//               backoff exponent twice.
-//   * DEFECT-3  `connect()` is not single-flight: two calls made while
-//               `_endpointResolver.resolve(config)` is still in flight open
-//               two sockets and the first is leaked (never closed, its
-//               subscription never cancelled, unreachable from `close()`).
-//   * DEFECT-4  (F4) `channel.ready`'s *error* callback has no epoch check
-//               (unlike its success callback), so a superseded socket's late
-//               handshake failure tears down the live successor socket.
+// Covers the Rust presence fallback client. Pure reducers own the lifecycle;
+// this suite verifies that the network interpreter remains single-flight,
+// generation-scoped, bounded, and leak-free under transport races.
 import 'dart:async';
 
 import 'package:audio_dashcam/src/models/app_config.dart';
@@ -122,10 +101,26 @@ void main() {
   });
 
   test('parses bounded online device IDs from Rust presence frames', () {
+    final oversized = 'x' * 129;
     expect(
       rustOnlineDeviceIds({
         'type': 'presence',
-        'onlineDeviceIds': ['a', 'b', '', 7, 'a'],
+        'onlineDeviceIds': [
+          'a',
+          ' b ',
+          '',
+          7,
+          'a',
+          oversized,
+          ...List<String>.generate(300, (index) => 'device-$index'),
+        ],
+      }),
+      hasLength(252),
+    );
+    expect(
+      rustOnlineDeviceIds({
+        'type': 'presence',
+        'onlineDeviceIds': ['a', ' b ', oversized],
       }),
       {'a', 'b'},
     );
@@ -140,8 +135,11 @@ void main() {
         final client = _client(transport, probes: probes);
 
         client.connect(config: _config, secrets: _secrets);
-        expect(transport.openCount, 0,
-            reason: 'the endpoint probe runs before any socket is opened');
+        expect(
+          transport.openCount,
+          0,
+          reason: 'the endpoint probe runs before any socket is opened',
+        );
         _settle(async);
 
         expect(probes.single.path, '/api/v1/version');
@@ -161,8 +159,11 @@ void main() {
 
         client.connect(config: _config, secrets: _secrets);
         _settle(async);
-        expect(transport.last.sent, isEmpty,
-            reason: 'nothing is written before channel.ready completes');
+        expect(
+          transport.last.sent,
+          isEmpty,
+          reason: 'nothing is written before channel.ready completes',
+        );
 
         transport.last.completeReady();
         _settle(async);
@@ -219,74 +220,31 @@ void main() {
       });
     });
 
-    test(
-      'concurrent connect() calls open at most one socket',
-      () {
-        fakeAsync((async) {
-          final transport = FakeWebSocketTransport();
-          final gate = Completer<void>();
-          final client = _client(transport, gate: gate);
-
-          // Both calls land while `await resolve(config)` is still pending —
-          // the exact window an app hits when a config change and a session
-          // refresh arrive together.
-          client.connect(config: _config, secrets: _secrets);
-          _settle(async);
-          client.connect(config: _config, secrets: _secrets);
-          _settle(async);
-          expect(transport.openCount, 0, reason: 'still resolving');
-
-          gate.complete();
-          _settle(async);
-
-          expect(transport.openCount, 1,
-              reason: 'connect() must be single-flight while resolving');
-          client.close();
-          expect(transport.last.sinkClosed, isTrue);
-        });
-      },
-      skip: 'known defect (DEFECT-3): connect() only checks `_channel == null`, '
-          'which stays null for the whole `await _endpointResolver.resolve()` '
-          'window, so a second connect() starts a second open. The first '
-          'socket is then overwritten by `_channel = channel` and leaked. Fix: '
-          'guard _open() with an in-flight flag (or store the pending future) '
-          'and reuse it.',
-    );
-
-    test('current: concurrent connect() calls open two sockets and leak one',
-        () {
+    test('concurrent connect() calls open at most one socket', () {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final gate = Completer<void>();
-        final probes = <Uri>[];
-        final client = _client(transport, gate: gate, probes: probes);
+        final client = _client(transport, gate: gate);
 
+        // Both calls land while `await resolve(config)` is still pending —
+        // the exact window an app hits when a config change and a session
+        // refresh arrive together.
         client.connect(config: _config, secrets: _secrets);
         _settle(async);
         client.connect(config: _config, secrets: _secrets);
         _settle(async);
         expect(transport.openCount, 0, reason: 'still resolving');
 
-        // TODO(DEFECT-3): both of these should be 1. `_channel` is null for
-        // the whole resolve window, so the second connect() starts a second
-        // open; `_channel = channel` then overwrites the first socket without
-        // closing it and `_subscription = ...` drops its subscription.
-        expect(probes, hasLength(2), reason: 'defect: two health probes');
         gate.complete();
         _settle(async);
-        expect(transport.openCount, 2, reason: 'defect: two sockets');
 
-        final leaked = transport.channels.first;
-        expect(leaked.sinkClosed, isFalse, reason: 'defect: never closed');
-        expect(leaked.hasListener, isTrue,
-            reason: 'defect: its subscription is still live');
-
+        expect(
+          transport.openCount,
+          1,
+          reason: 'connect() must be single-flight while resolving',
+        );
         client.close();
-        expect(transport.channels.last.sinkClosed, isTrue);
-        expect(leaked.sinkClosed, isFalse,
-            reason: 'defect: close() cannot reach the leaked socket');
-        expect(leaked.hasListener, isTrue,
-            reason: 'defect: the leaked subscription outlives close()');
+        expect(transport.last.sinkClosed, isTrue);
       });
     });
 
@@ -295,11 +253,7 @@ void main() {
         final transport = FakeWebSocketTransport();
         final probes = <Uri>[];
         var status = 503;
-        final client = _client(
-          transport,
-          probes: probes,
-          status: () => status,
-        );
+        final client = _client(transport, probes: probes, status: () => status);
 
         client.connect(config: _config, secrets: _secrets);
         _settle(async);
@@ -348,6 +302,10 @@ void main() {
 
         client.connect(config: _config, secrets: _secrets);
         _settle(async);
+        transport.last.completeReady();
+        _settle(async);
+        transport.last.emitJson(const {'type': 'ready'});
+        _settle(async);
         transport.last.emitJson(const {
           'type': 'presence',
           'onlineDeviceIds': <Object?>['device-a', 'device-b', '', 7],
@@ -379,6 +337,31 @@ void main() {
         client.close();
       });
     });
+
+    test('pre-authentication and oversized frames fail closed', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _client(transport);
+        final snapshots = <RustPresenceSnapshot>[];
+        final subscription = client.snapshots.listen(snapshots.add);
+
+        client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        final channel = transport.last;
+        channel.emitJson(const {
+          'type': 'presence',
+          'onlineDeviceIds': ['pre-auth-device'],
+        });
+        channel.emitRaw('x' * (64 * 1024 + 1));
+        _settle(async);
+
+        expect(snapshots.last.connected, isFalse);
+        expect(snapshots.last.onlineDeviceIds, isEmpty);
+        expect(channel.sinkClosed, isFalse);
+        client.close();
+        subscription.cancel();
+      });
+    });
   });
 
   group('heartbeat', () {
@@ -393,8 +376,11 @@ void main() {
         _settle(async);
         transport.last.emitJson(const {'type': 'ready'});
         _settle(async);
-        expect(transport.last.decodedFrames, hasLength(1),
-            reason: 'authenticate only');
+        expect(
+          transport.last.decodedFrames,
+          hasLength(1),
+          reason: 'authenticate only',
+        );
 
         async.elapse(const Duration(seconds: 24));
         expect(transport.last.decodedFrames, hasLength(1));
@@ -404,8 +390,9 @@ void main() {
 
         async.elapse(const Duration(seconds: 25));
         expect(
-          transport.last.decodedFrames
-              .where((frame) => frame['type'] == 'heartbeat'),
+          transport.last.decodedFrames.where(
+            (frame) => frame['type'] == 'heartbeat',
+          ),
           hasLength(2),
         );
         client.close();
@@ -418,6 +405,8 @@ void main() {
         final client = _client(transport);
 
         client.connect(config: _config, secrets: _secrets);
+        _settle(async);
+        transport.last.completeReady();
         _settle(async);
         transport.last.emitJson(const {'type': 'ready'});
         _settle(async);
@@ -448,16 +437,25 @@ void main() {
           expect(transport.openCount, i + 1, reason: 'socket ${i + 1} is open');
           transport.last.emitError();
           _settle(async);
-          expect(transport.openCount, i + 1,
-              reason: 'a drop never reconnects synchronously');
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'a drop never reconnects synchronously',
+          );
 
           final seconds = expectedSeconds[i];
           async.elapse(Duration(milliseconds: seconds * 1000 - 1));
-          expect(transport.openCount, i + 1,
-              reason: 'attempt ${i + 1} must wait the full ${seconds}s');
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'attempt ${i + 1} must wait the full ${seconds}s',
+          );
           async.elapse(const Duration(milliseconds: 1));
-          expect(transport.openCount, i + 2,
-              reason: 'attempt ${i + 1} reconnects at ${seconds}s');
+          expect(
+            transport.openCount,
+            i + 2,
+            reason: 'attempt ${i + 1} reconnects at ${seconds}s',
+          );
         }
 
         client.close();
@@ -478,6 +476,8 @@ void main() {
         }
         expect(transport.openCount, 3);
 
+        transport.last.completeReady();
+        _settle(async);
         transport.last.emitJson(const {'type': 'ready'});
         _settle(async);
         transport.last.emitError();
@@ -489,42 +489,7 @@ void main() {
       });
     });
 
-    test(
-      'close() resets the backoff exponent for the next session',
-      () {
-        fakeAsync((async) {
-          final transport = FakeWebSocketTransport();
-          final client = _client(transport);
-
-          client.connect(config: _config, secrets: _secrets);
-          _settle(async);
-          for (final seconds in const <int>[1, 2, 4]) {
-            transport.last.emitError();
-            _settle(async);
-            async.elapse(Duration(seconds: seconds));
-          }
-          expect(transport.openCount, 4);
-
-          client.close();
-          client.connect(config: _config, secrets: _secrets);
-          _settle(async);
-          expect(transport.openCount, 5);
-
-          transport.last.emitError();
-          _settle(async);
-          async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 6,
-              reason: 'a fresh session restarts at the one second floor');
-          client.close();
-        });
-      },
-      skip: 'known defect (DEFECT-1): close() sets _closed and tears the '
-          'channel down but never resets _reconnectAttempt, so the next '
-          'session inherits the old exponent. Fix: reset _reconnectAttempt = 0 '
-          'in close().',
-    );
-
-    test('current: close() leaves the previous backoff exponent armed', () {
+    test('close() resets the backoff exponent for the next session', () {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _client(transport);
@@ -545,14 +510,12 @@ void main() {
 
         transport.last.emitError();
         _settle(async);
-
-        // TODO(DEFECT-1): a brand new session waits 2^3 = 8s instead of the 1s
-        // floor because _reconnectAttempt survived close(). When close()
-        // resets it, expect 6 sockets after one second and delete the 7s wait.
         async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 5, reason: 'defect: the 1s floor is lost');
-        async.elapse(const Duration(seconds: 7));
-        expect(transport.openCount, 6, reason: 'defect: waited 8s, not 1s');
+        expect(
+          transport.openCount,
+          6,
+          reason: 'a fresh session restarts at the one second floor',
+        );
         client.close();
       });
     });
@@ -574,109 +537,38 @@ void main() {
           _settle(async);
 
           async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 2,
-              reason: 'a single failure costs a single backoff step');
+          expect(
+            transport.openCount,
+            2,
+            reason: 'a single failure costs a single backoff step',
+          );
           client.close();
         });
       },
-      skip: 'known defect (DEFECT-2): stream.onError and channel.ready both '
-          'call the non-idempotent _handleDisconnect(), which advances '
-          '_reconnectAttempt and re-arms the timer each time. Fix: make '
-          '_handleDisconnect() ignore reports from a channel that is no longer '
-          '_channel.',
     );
-
-    test('current: a failure on both error paths doubles the backoff step', () {
-      fakeAsync((async) {
-        final transport = FakeWebSocketTransport();
-        final client = _client(transport);
-
-        client.connect(config: _config, secrets: _secrets);
-        _settle(async);
-        final channel = transport.last;
-        channel.emitError();
-        _settle(async);
-        channel.failReady();
-        _settle(async);
-
-        // TODO(DEFECT-2): the second _handleDisconnect() cancels the armed 1s
-        // timer and re-arms at 2^1 = 2s.
-        async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 1, reason: 'defect: the 1s retry was lost');
-        async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 2, reason: 'defect: retried at 2s');
-        client.close();
-      });
-    });
   });
 
   group('epoch safety', () {
-    test(
-      'a superseded ready failure never tears down the live socket',
-      () {
-        fakeAsync((async) {
-          final transport = FakeWebSocketTransport();
-          final client = _client(transport);
-          final snapshots = <RustPresenceSnapshot>[];
-          final subscription = client.snapshots.listen(snapshots.add);
-
-          // Socket A opens; its handshake is still pending.
-          client.connect(config: _config, secrets: _secrets);
-          _settle(async);
-          final orphan = transport.last;
-          expect(orphan.readyCompleted, isFalse);
-
-          // A device-token rotation supersedes it with socket B, which comes up.
-          client.connect(
-            config: _config,
-            secrets: const CloudSecrets(backendDeviceToken: 'device-token-2'),
-          );
-          _settle(async);
-          expect(transport.openCount, 2);
-          final live = transport.last;
-          live.completeReady();
-          _settle(async);
-          live.emitJson(const {'type': 'ready'});
-          _settle(async);
-          expect(snapshots.last.connected, isTrue);
-
-          // A's orphaned handshake finally fails. It belongs to a dead epoch.
-          orphan.failReady();
-          _settle(async);
-
-          expect(snapshots.last.connected, isTrue,
-              reason: 'a dead epoch must not disconnect the live socket');
-          expect(live.sinkClosed, isFalse);
-          expect(live.hasListener, isTrue);
-          async.elapse(const Duration(minutes: 2));
-          expect(transport.openCount, 2, reason: 'no spurious reconnect');
-
-          client.close();
-          subscription.cancel();
-        });
-      },
-      skip: 'known defect (DEFECT-4 / F4): channel.ready\'s success callback '
-          'checks `_channel != channel`, but its onError callback calls '
-          '_handleDisconnect() unconditionally, so a superseded handshake '
-          'failure kills the current socket. Fix: apply the same epoch check '
-          'on the error path.',
-    );
-
-    test('current: a superseded ready failure tears down the live socket', () {
+    test('a superseded ready failure never tears down the live socket', () {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _client(transport);
         final snapshots = <RustPresenceSnapshot>[];
         final subscription = client.snapshots.listen(snapshots.add);
 
+        // Socket A opens; its handshake is still pending.
         client.connect(config: _config, secrets: _secrets);
         _settle(async);
         final orphan = transport.last;
+        expect(orphan.readyCompleted, isFalse);
+
+        // A device-token rotation supersedes it with socket B, which comes up.
         client.connect(
           config: _config,
           secrets: const CloudSecrets(backendDeviceToken: 'device-token-2'),
         );
         _settle(async);
+        expect(transport.openCount, 2);
         final live = transport.last;
         live.completeReady();
         _settle(async);
@@ -684,16 +576,19 @@ void main() {
         _settle(async);
         expect(snapshots.last.connected, isTrue);
 
+        // A's orphaned handshake finally fails. It belongs to a dead epoch.
         orphan.failReady();
         _settle(async);
 
-        // TODO(DEFECT-4): the orphaned ready error runs _handleDisconnect()
-        // against whatever channel is current, killing the healthy socket.
-        expect(snapshots.last.connected, isFalse,
-            reason: 'defect: live socket lost');
-        expect(live.sinkClosed, isTrue, reason: 'defect: live socket closed');
-        async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 3, reason: 'defect: needless reconnect');
+        expect(
+          snapshots.last.connected,
+          isTrue,
+          reason: 'a dead epoch must not disconnect the live socket',
+        );
+        expect(live.sinkClosed, isFalse);
+        expect(live.hasListener, isTrue);
+        async.elapse(const Duration(minutes: 2));
+        expect(transport.openCount, 2, reason: 'no spurious reconnect');
 
         client.close();
         subscription.cancel();
@@ -748,11 +643,17 @@ void main() {
         _settle(async);
 
         expect(channel.sinkClosed, isTrue);
-        expect(channel.hasListener, isFalse,
-            reason: 'the stream subscription is cancelled');
+        expect(
+          channel.hasListener,
+          isFalse,
+          reason: 'the stream subscription is cancelled',
+        );
         expect(async.periodicTimerCount, 0);
-        expect(async.nonPeriodicTimerCount, 0,
-            reason: 'no reconnect and no probe timeout is left armed');
+        expect(
+          async.nonPeriodicTimerCount,
+          0,
+          reason: 'no reconnect and no probe timeout is left armed',
+        );
 
         async.elapse(const Duration(minutes: 5));
         expect(transport.openCount, 1, reason: 'close() ends reconnecting');

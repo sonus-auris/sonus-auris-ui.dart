@@ -1,17 +1,30 @@
 // Authenticated Supabase Realtime transport for sanitized client telemetry.
 //
-// Realtime Broadcast is intentionally *not* treated as durable storage: every
-// row is also persisted by SupabaseRestClient through the idempotent outbox.
-// The socket gives an operations console immediate visibility while the table
-// and its RLS/publication provide the forensic source of truth.
+// Realtime Broadcast is not durable storage: callers also persist every row
+// through the idempotent REST outbox. A pure lifecycle reducer is the sole
+// owner of socket intent; this class only interprets network and timer effects.
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/app_config.dart';
+import 'supabase_realtime_lifecycle.dart';
 
 typedef TelemetryWebSocketFactory = WebSocketChannel Function(Uri uri);
+
+List<Map<String, Object?>> boundedTelemetryQueue({
+  required List<Map<String, Object?>> current,
+  required Map<String, Object?> next,
+  required int limit,
+}) {
+  final appended = <Map<String, Object?>>[
+    ...current,
+    Map<String, Object?>.unmodifiable(next),
+  ];
+  final start = appended.length > limit ? appended.length - limit : 0;
+  return List<Map<String, Object?>>.unmodifiable(appended.skip(start));
+}
 
 class SupabaseTelemetryRealtimeClient {
   SupabaseTelemetryRealtimeClient({TelemetryWebSocketFactory? channelFactory})
@@ -19,77 +32,74 @@ class SupabaseTelemetryRealtimeClient {
 
   static const _maxQueuedEvents = 200;
   static const _heartbeatInterval = Duration(seconds: 25);
-  static const _maxReconnectDelay = Duration(minutes: 1);
+  static const _authenticationTimeout = Duration(seconds: 10);
+  static const _maxFrameCharacters = 64 * 1024;
 
   final TelemetryWebSocketFactory _channelFactory;
-  final List<Map<String, Object?>> _pending = [];
+  List<Map<String, Object?>> _pending = const [];
 
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeatTimer;
+  Timer? _authenticationTimer;
   Timer? _reconnectTimer;
   AppConfig? _config;
   String _accessToken = '';
   String _userId = '';
   String _topic = '';
+  String? _joinReference;
   int _nextReference = 1;
-  int _reconnectAttempt = 0;
-  bool _joined = false;
-  bool _closed = false;
+  SupabaseRealtimeLifecycle _lifecycle = const SupabaseRealtimeLifecycle();
 
-  bool get isConnected => _joined;
+  bool get isConnected => _lifecycle.isConnected;
+  SupabaseRealtimeLifecycle get lifecycle => _lifecycle;
 
-  /// Starts (or refreshes) the authenticated channel for one account. The
-  /// topic is deliberately derived from the immutable Supabase UUID, never an
-  /// email address or a device id.
+  /// Starts or refreshes the authenticated channel for one account.
   void connect({
     required AppConfig config,
     required String accessToken,
     required String userId,
   }) {
-    final normalizedToken = accessToken.trim();
-    final normalizedUserId = userId.trim();
-    if (normalizedToken.isEmpty || normalizedUserId.isEmpty) {
+    final token = accessToken.trim();
+    final subject = userId.trim();
+    if (token.isEmpty || subject.isEmpty) {
       close();
       return;
     }
     final changed =
         _config?.supabaseUrl != config.supabaseUrl ||
         _config?.supabaseAnonKey != config.supabaseAnonKey ||
-        _accessToken != normalizedToken ||
-        _userId != normalizedUserId;
+        _accessToken != token ||
+        _userId != subject;
     _config = config;
-    _accessToken = normalizedToken;
-    _userId = normalizedUserId;
-    _topic = 'client_telemetry:$normalizedUserId';
-    _closed = false;
-    if (changed) {
-      _closeChannel();
-    }
-    if (_channel == null) {
-      _open();
+    _accessToken = token;
+    _userId = subject;
+    _topic = 'client_telemetry:$subject';
+    if (changed ||
+        _lifecycle.phase == SupabaseRealtimePhase.idle ||
+        _lifecycle.phase == SupabaseRealtimePhase.closed) {
+      _dispatch(SupabaseRealtimeInput.configure);
     }
   }
 
-  /// Broadcasts a caller-sanitized organization telemetry entry. If the socket
-  /// is unavailable, retain a bounded replay buffer; the durable RPC outbox is
-  /// still responsible for retaining the event across process restarts.
+  /// Queues while disconnected. Publishing never opens a socket or cancels a
+  /// reducer-owned backoff timer; only lifecycle effects may do that.
   void publish(Map<String, Object?> sanitizedTelemetryRow) {
-    final payload = Map<String, Object?>.from(sanitizedTelemetryRow);
-    if (!_joined) {
-      _enqueue(payload);
-      if (_channel == null && !_closed) {
-        _open();
-      }
+    final payload = Map<String, Object?>.unmodifiable(sanitizedTelemetryRow);
+    if (!isConnected) {
+      _pending = boundedTelemetryQueue(
+        current: _pending,
+        next: payload,
+        limit: _maxQueuedEvents,
+      );
       return;
     }
     _sendBroadcast(payload);
   }
 
   void close() {
-    _closed = true;
-    _pending.clear();
-    _closeChannel();
+    _pending = const [];
+    _dispatch(SupabaseRealtimeInput.close);
   }
 
   static Uri realtimeUri(AppConfig config) {
@@ -102,74 +112,126 @@ class SupabaseTelemetryRealtimeClient {
         'apikey': config.supabaseAnonKey.trim(),
         'vsn': '1.0.0',
       },
-      // Passing the empty string produces a literal trailing `#`. Browsers
-      // reject every WebSocket URL containing a fragment, including an empty
-      // one; null removes the fragment component entirely.
       fragment: null,
     );
   }
 
-  void _open() {
+  void _dispatch(SupabaseRealtimeInput input, {int? eventGeneration}) {
+    final transition = _lifecycle.advance(
+      input,
+      eventGeneration: eventGeneration,
+    );
+    _lifecycle = transition.state;
+    for (final effect in transition.effects) {
+      _perform(effect);
+    }
+  }
+
+  void _perform(SupabaseRealtimeEffect effect) {
+    switch (effect) {
+      case SupabaseRealtimeEffect.closeTransport:
+        _closeTransport();
+      case SupabaseRealtimeEffect.openTransport:
+        _openTransport();
+      case SupabaseRealtimeEffect.sendJoin:
+        _sendJoin();
+      case SupabaseRealtimeEffect.startAuthenticationTimeout:
+        _startAuthenticationTimeout();
+      case SupabaseRealtimeEffect.cancelAuthenticationTimeout:
+        _authenticationTimer?.cancel();
+        _authenticationTimer = null;
+      case SupabaseRealtimeEffect.startHeartbeat:
+        _startHeartbeat();
+      case SupabaseRealtimeEffect.sendHeartbeat:
+        _send(event: 'heartbeat', payload: const {});
+      case SupabaseRealtimeEffect.scheduleReconnect:
+        _scheduleReconnect();
+    }
+  }
+
+  void _openTransport() {
     final config = _config;
-    if (_closed || config == null || _accessToken.isEmpty || _userId.isEmpty) {
+    if (_lifecycle.phase != SupabaseRealtimePhase.connecting ||
+        config == null ||
+        _accessToken.isEmpty ||
+        _userId.isEmpty ||
+        _channel != null) {
       return;
     }
-    _reconnectTimer?.cancel();
+    final generation = _lifecycle.generation;
     try {
       final channel = _channelFactory(realtimeUri(config));
       _channel = channel;
       _subscription = channel.stream.listen(
-        _handleMessage,
-        onError: (error, stackTrace) => _handleDisconnect(),
-        onDone: _handleDisconnect,
+        (raw) => _handleMessage(generation, channel, raw),
+        onError: (_, _) => _handleTransportFailure(generation, channel),
+        onDone: () => _handleTransportFailure(generation, channel),
         cancelOnError: true,
       );
-      // Browser WebSocket construction returns a channel before the network
-      // handshake completes. Always consume `ready`: Realtime is optional and
-      // an unavailable endpoint must follow the bounded reconnect path rather
-      // than surface as an unhandled app/test exception.
       unawaited(
         channel.ready.then<void>(
           (_) {},
-          onError: (_, _) => _handleDisconnect(),
+          onError: (_, _) => _handleTransportFailure(generation, channel),
         ),
       );
-      _send(
-        event: 'phx_join',
-        payload: {
-          'config': {
-            'broadcast': {'ack': false, 'self': false},
-            // This must stay private: the migration scopes the topic to the
-            // JWT subject through realtime.messages RLS policies.
-            'private': true,
-          },
-          'access_token': _accessToken,
-        },
+      _dispatch(
+        SupabaseRealtimeInput.transportBound,
+        eventGeneration: generation,
       );
     } catch (_) {
-      _handleDisconnect();
+      _dispatch(
+        SupabaseRealtimeInput.transportFailed,
+        eventGeneration: generation,
+      );
     }
   }
 
-  void _handleMessage(dynamic raw) {
-    if (raw is! String) {
+  void _sendJoin() {
+    final reference = '${_nextReference++}';
+    _joinReference = reference;
+    _send(
+      event: 'phx_join',
+      reference: reference,
+      payload: {
+        'config': {
+          'broadcast': {'ack': false, 'self': false},
+          'private': true,
+        },
+        'access_token': _accessToken,
+      },
+    );
+  }
+
+  void _handleMessage(int generation, WebSocketChannel channel, dynamic raw) {
+    if (!_owns(generation, channel) ||
+        raw is! String ||
+        raw.length > _maxFrameCharacters) {
       return;
     }
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) {
+      if (decoded is! Map || decoded['event']?.toString() != 'phx_reply') {
         return;
       }
-      final event = decoded['event']?.toString();
+      if (decoded['topic']?.toString() != _topic ||
+          decoded['ref']?.toString() != _joinReference) {
+        return;
+      }
       final payload = decoded['payload'];
-      if (event == 'phx_reply' && payload is Map && payload['status'] == 'ok') {
-        _joined = true;
-        _reconnectAttempt = 0;
-        _startHeartbeat();
-        _drainPending();
+      if (payload is! Map) return;
+      if (payload['status'] == 'ok') {
+        final wasAuthenticating =
+            _lifecycle.phase == SupabaseRealtimePhase.authenticating;
+        _dispatch(
+          SupabaseRealtimeInput.authenticated,
+          eventGeneration: generation,
+        );
+        if (wasAuthenticating && isConnected) _drainPending();
+      } else if (payload['status'] == 'error') {
+        _handleTransportFailure(generation, channel);
       }
     } catch (_) {
-      // A malformed server frame must never affect recording or telemetry.
+      // Optional realtime telemetry must never affect recording.
     }
   }
 
@@ -183,80 +245,96 @@ class SupabaseTelemetryRealtimeClient {
     );
   }
 
-  void _send({required String event, required Map<String, Object?> payload}) {
+  void _send({
+    required String event,
+    required Map<String, Object?> payload,
+    String? reference,
+  }) {
     final channel = _channel;
-    if (channel == null || _topic.isEmpty) {
-      return;
-    }
+    final generation = _lifecycle.generation;
+    if (channel == null || _topic.isEmpty) return;
     try {
       channel.sink.add(
         jsonEncode({
           'topic': _topic,
           'event': event,
           'payload': payload,
-          'ref': '${_nextReference++}',
+          'ref': reference ?? '${_nextReference++}',
         }),
       );
     } catch (_) {
-      _handleDisconnect();
+      _handleTransportFailure(generation, channel);
     }
   }
 
   void _drainPending() {
-    if (!_joined) {
-      return;
-    }
-    final pending = List<Map<String, Object?>>.from(_pending);
-    _pending.clear();
+    if (!isConnected) return;
+    final pending = _pending;
+    _pending = const [];
     for (final row in pending) {
       _sendBroadcast(row);
+      if (!isConnected) break;
     }
   }
 
-  void _enqueue(Map<String, Object?> row) {
-    _pending.add(row);
-    if (_pending.length > _maxQueuedEvents) {
-      _pending.removeRange(0, _pending.length - _maxQueuedEvents);
-    }
+  void _startAuthenticationTimeout() {
+    _authenticationTimer?.cancel();
+    final generation = _lifecycle.generation;
+    _authenticationTimer = Timer(_authenticationTimeout, () {
+      _dispatch(
+        SupabaseRealtimeInput.authenticationTimedOut,
+        eventGeneration: generation,
+      );
+    });
   }
 
   void _startHeartbeat() {
     _heartbeatTimer?.cancel();
+    final generation = _lifecycle.generation;
     _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
-      _send(event: 'heartbeat', payload: const {});
+      _dispatch(
+        SupabaseRealtimeInput.heartbeatTimer,
+        eventGeneration: generation,
+      );
     });
   }
 
-  void _handleDisconnect() {
-    _joined = false;
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-    _subscription?.cancel();
-    _subscription = null;
-    _channel?.sink.close();
-    _channel = null;
-    if (_closed || _config == null) {
+  void _scheduleReconnect() {
+    if (_lifecycle.phase != SupabaseRealtimePhase.waitingToRetry ||
+        _config == null) {
       return;
     }
-    final exponent = _reconnectAttempt.clamp(0, 6).toInt();
-    final seconds = 1 << exponent;
-    _reconnectAttempt += 1;
+    final generation = _lifecycle.generation;
     _reconnectTimer?.cancel();
-    final delay = seconds >= _maxReconnectDelay.inSeconds
-        ? _maxReconnectDelay
-        : Duration(seconds: seconds);
-    _reconnectTimer = Timer(delay, _open);
+    _reconnectTimer = Timer(_lifecycle.reconnectDelay, () {
+      _dispatch(SupabaseRealtimeInput.retryTimer, eventGeneration: generation);
+    });
   }
 
-  void _closeChannel() {
-    _joined = false;
+  bool _owns(int generation, WebSocketChannel channel) =>
+      generation == _lifecycle.generation && identical(_channel, channel);
+
+  void _handleTransportFailure(int generation, WebSocketChannel channel) {
+    if (!_owns(generation, channel)) return;
+    _dispatch(
+      SupabaseRealtimeInput.transportFailed,
+      eventGeneration: generation,
+    );
+  }
+
+  void _closeTransport() {
+    _joinReference = null;
+    _authenticationTimer?.cancel();
+    _authenticationTimer = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-    _subscription?.cancel();
+    final subscription = _subscription;
     _subscription = null;
-    _channel?.sink.close();
+    final channel = _channel;
     _channel = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    if (channel != null) unawaited(channel.sink.close());
   }
 }

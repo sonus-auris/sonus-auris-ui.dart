@@ -55,6 +55,7 @@ import '../services/context_trigger_sources.dart';
 import '../services/local_notifications_service.dart';
 import '../services/playback_service.dart';
 import '../services/power_network_gate.dart';
+import '../services/presence_snapshots.dart';
 import '../services/recording_feedback.dart';
 import '../services/recording_scheduler.dart';
 import '../services/recording_schedule_platform.dart';
@@ -599,11 +600,7 @@ class AppController implements MfaGateController {
   StreamSubscription<DiagnosticEntry>? _diagnosticTelemetrySubscription;
   StreamSubscription<Uri>? _authLinkSubscription;
   StreamSubscription<DevicePresenceSnapshot>? _devicePresenceSubscription;
-  StreamSubscription<RustPresenceSnapshot>? _rustPresenceSubscription;
   bool _authCallbackInProgress = false;
-  DevicePresenceSnapshot _latestSupabasePresence =
-      const DevicePresenceSnapshot();
-  RustPresenceSnapshot _latestRustPresence = const RustPresenceSnapshot();
 
   static const Duration _deviceHeartbeatInterval = Duration(minutes: 10);
 
@@ -677,24 +674,29 @@ class AppController implements MfaGateController {
       _queueDiagnosticTelemetry,
       onError: (_) {},
     );
-    _devicePresenceSubscription = _devicePresenceClient.snapshots.listen(
-      (snapshot) {
-        _latestSupabasePresence = snapshot;
-        _emitCombinedDevicePresence();
-      },
-      onError: (Object error) {
-        _diagnostics.add('Device presence stream error: $error');
-      },
-    );
-    _rustPresenceSubscription = _rustDevicePresenceClient.snapshots.listen(
-      (snapshot) {
-        _latestRustPresence = snapshot;
-        _emitCombinedDevicePresence();
-      },
-      onError: (Object error) {
-        _diagnostics.add('Rust device presence stream error: $error');
-      },
-    );
+    _devicePresenceSubscription =
+        Rx.combineLatest2<
+              DevicePresenceSnapshot,
+              RustPresenceSnapshot,
+              DevicePresenceSnapshot
+            >(
+              _devicePresenceClient.snapshots.startWith(
+                const DevicePresenceSnapshot(),
+              ),
+              _rustDevicePresenceClient.snapshots,
+              (supabase, rust) => combinePresenceSnapshots(
+                supabase: supabase,
+                rust: rust,
+                syncedAtUtc: DateTime.now().toUtc(),
+              ),
+            )
+            .distinct(sameDevicePresence)
+            .listen(
+              _devicePresence.add,
+              onError: (Object error) {
+                _diagnostics.add('Device presence stream error: $error');
+              },
+            );
     _backgroundCaptureService.init();
     final loadedConfig = await _settingsStore.loadConfig();
     _sleepCycleProfile = (await _settingsStore.loadSleepCycleProfile()).pruned(
@@ -2341,21 +2343,6 @@ class AppController implements MfaGateController {
       platform: _platformName(),
     );
     _rustDevicePresenceClient.connect(config: config, secrets: secrets);
-  }
-
-  void _emitCombinedDevicePresence() {
-    final combined = <String>{
-      ..._latestSupabasePresence.onlineDeviceIds,
-      ..._latestRustPresence.onlineDeviceIds,
-    };
-    _devicePresence.add(
-      DevicePresenceSnapshot(
-        connected:
-            _latestSupabasePresence.connected || _latestRustPresence.connected,
-        onlineDeviceIds: Set<String>.unmodifiable(combined),
-        syncedAtUtc: DateTime.now().toUtc(),
-      ),
-    );
   }
 
   void _scheduleDeviceHeartbeat() {
@@ -4457,7 +4444,6 @@ class AppController implements MfaGateController {
       _diagnosticTelemetrySubscription?.cancel() ?? Future<void>.value(),
       _authLinkSubscription?.cancel() ?? Future<void>.value(),
       _devicePresenceSubscription?.cancel() ?? Future<void>.value(),
-      _rustPresenceSubscription?.cancel() ?? Future<void>.value(),
     ]);
     _telemetryFlushTimer?.cancel();
     _supabaseRefreshTimer?.cancel();

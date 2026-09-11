@@ -1,23 +1,5 @@
-// Covers the Supabase presence Realtime client: the pure payload decoders
-// (`presenceRefsFromState` / `applyPresenceDiff`, unchanged from the original
-// suite) plus the behaviour of the long-lived socket itself — the presence
-// phx_join handshake, `track`, the 25s `phoenix` heartbeat, the roster
-// updates, the bounded exponential reconnect backoff, and teardown.
-//
-// Each known defect appears twice: a `skip:`ed test stating the behaviour the
-// client *should* have (delete the `skip:` when the fix lands), and a live test
-// pinning today's behaviour behind a `// TODO(DEFECT-n)` so a fix cannot land
-// unnoticed.
-//
-// Expected to FAIL against the current code (currently skipped):
-//   * DEFECT-1  `close()` never clears `_reconnectAttempt`, so a brand new
-//               session inherits the previous session's backoff exponent.
-//   * DEFECT-2  a single transport failure reported through both
-//               `stream.onError` and `channel.ready`'s `onError` advances the
-//               backoff exponent twice.
-//   * DEFECT-4  (F4) the `channel.ready` future of a superseded socket is
-//               never detached, so its late failure tears down the live
-//               successor socket.
+// Covers the generation-scoped Supabase presence client: bounded pure roster
+// transforms, RxDart snapshots, join/track, heartbeat, reconnect, and teardown.
 import 'package:audio_dashcam/src/models/app_config.dart';
 import 'package:audio_dashcam/src/services/supabase_device_presence_client.dart';
 import 'package:audio_dashcam/src/services/supabase_telemetry_realtime_client.dart';
@@ -47,6 +29,13 @@ const _joinAccepted = <String, Object?>{
     'response': <String, Object?>{'postgres_changes': <Object?>[]},
   },
 };
+
+void _acceptJoin(FakeWebSocketChannel channel) {
+  final reference = channel.decodedFrames.firstWhere(
+    (frame) => frame['event'] == 'phx_join',
+  )['ref'];
+  channel.emitJson({..._joinAccepted, 'ref': reference, 'join_ref': reference});
+}
 
 Map<String, Object?> _presenceState(Map<String, List<String>> deviceRefs) {
   return <String, Object?>{
@@ -120,6 +109,22 @@ void main() {
     });
   });
 
+  test('presence decoding is bounded and returns immutable values', () {
+    final state = presenceRefsFromState({
+      for (var index = 0; index < 300; index += 1)
+        'device-$index': {
+          'metas': [
+            for (var ref = 0; ref < 20; ref += 1) {'phx_ref': 'ref-$ref'},
+          ],
+        },
+    });
+
+    expect(state, hasLength(256));
+    expect(state.values.first, hasLength(16));
+    expect(() => state['extra'] = {'ref'}, throwsUnsupportedError);
+    expect(() => state.values.first.add('ref'), throwsUnsupportedError);
+  });
+
   test('presence diff keeps a device online until its final socket leaves', () {
     final state = <String, Set<String>>{
       'device-a': {'a1', 'a2'},
@@ -176,7 +181,11 @@ void main() {
         expect(join['topic'], _topic);
         expect(join['event'], 'phx_join');
         expect(join['ref'], '1');
-        expect(join['join_ref'], '1', reason: 'join_ref must equal its own ref');
+        expect(
+          join['join_ref'],
+          '1',
+          reason: 'join_ref must equal its own ref',
+        );
 
         final payload = join['payload'] as Map<String, dynamic>;
         expect(payload['access_token'], 'jwt');
@@ -255,7 +264,7 @@ void main() {
           deviceId: _deviceId,
           platform: ' iOS ',
         );
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
 
         expect(client.isConnected, isTrue);
@@ -277,8 +286,11 @@ void main() {
         expect(DateTime.parse(meta['online_at'] as String).isUtc, isTrue);
 
         expect(snapshots.last.connected, isTrue);
-        expect(snapshots.last.onlineDeviceIds, isEmpty,
-            reason: 'the roster arrives with presence_state');
+        expect(
+          snapshots.last.onlineDeviceIds,
+          isEmpty,
+          reason: 'the roster arrives with presence_state',
+        );
         expect(snapshots.last.syncedAtUtc, isNotNull);
 
         client.close();
@@ -290,15 +302,18 @@ void main() {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _connect(transport);
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
         expect(transport.last.decodedFrames, hasLength(2));
 
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
 
-        expect(transport.last.decodedFrames, hasLength(2),
-            reason: 'the !_joined guard suppresses a second track');
+        expect(
+          transport.last.decodedFrames,
+          hasLength(2),
+          reason: 'the !_joined guard suppresses a second track',
+        );
         client.close();
       });
     });
@@ -316,6 +331,23 @@ void main() {
         expect(channel.hasListener, isTrue);
         expect(channel.sinkClosed, isFalse);
         expect(client.isConnected, isFalse);
+        client.close();
+      });
+    });
+
+    test('an unanswered join times out and enters bounded backoff', () {
+      fakeAsync((async) {
+        final transport = FakeWebSocketTransport();
+        final client = _connect(transport);
+        final first = transport.last;
+
+        async.elapse(const Duration(seconds: 10));
+        expect(first.sinkClosed, isTrue);
+        expect(client.isConnected, isFalse);
+        expect(transport.openCount, 1, reason: 'retry still honors backoff');
+
+        async.elapse(const Duration(seconds: 1));
+        expect(transport.openCount, 2);
         client.close();
       });
     });
@@ -338,11 +370,13 @@ void main() {
           deviceId: _deviceId,
           platform: 'ios',
         );
-        transport.last.emitJson(_joinAccepted);
-        transport.last.emitJson(_presenceState(const {
-          'device-a': ['a1'],
-          'device-b': ['b1', 'b2'],
-        }));
+        _acceptJoin(transport.last);
+        transport.last.emitJson(
+          _presenceState(const {
+            'device-a': ['a1'],
+            'device-b': ['b1', 'b2'],
+          }),
+        );
         async.flushMicrotasks();
 
         expect(snapshots.last.onlineDeviceIds, {'device-a', 'device-b'});
@@ -371,10 +405,12 @@ void main() {
           deviceId: _deviceId,
           platform: 'ios',
         );
-        transport.last.emitJson(_joinAccepted);
-        transport.last.emitJson(_presenceState(const {
-          'device-b': ['b1', 'b2'],
-        }));
+        _acceptJoin(transport.last);
+        transport.last.emitJson(
+          _presenceState(const {
+            'device-b': ['b1', 'b2'],
+          }),
+        );
         transport.last.emitJson(const {
           'topic': _topic,
           'event': 'presence_diff',
@@ -430,16 +466,21 @@ void main() {
           deviceId: _deviceId,
           platform: 'ios',
         );
-        transport.last.emitJson(_joinAccepted);
-        transport.last.emitJson(_presenceState(const {
-          'device-b': ['b1'],
-        }));
+        _acceptJoin(transport.last);
+        transport.last.emitJson(
+          _presenceState(const {
+            'device-b': ['b1'],
+          }),
+        );
         async.flushMicrotasks();
         expect(snapshots.last.onlineDeviceIds, {'device-b'});
 
         final channel = transport.last;
-        channel.emitJson(const {'topic': _topic, 'event': 'phx_error',
-            'payload': <String, Object?>{}});
+        channel.emitJson(const {
+          'topic': _topic,
+          'event': 'phx_error',
+          'payload': <String, Object?>{},
+        });
         async.flushMicrotasks();
 
         expect(client.isConnected, isFalse);
@@ -462,7 +503,7 @@ void main() {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _connect(transport);
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
         expect(async.periodicTimerCount, 1);
 
@@ -472,16 +513,23 @@ void main() {
         async.elapse(const Duration(seconds: 1));
         final beat = transport.last.decodedFrames.last;
         expect(beat['event'], 'heartbeat');
-        expect(beat['topic'], 'phoenix',
-            reason: 'socket-level heartbeats are not channel scoped');
+        expect(
+          beat['topic'],
+          'phoenix',
+          reason: 'socket-level heartbeats are not channel scoped',
+        );
         expect(beat['payload'], isEmpty);
-        expect(beat.containsKey('join_ref'), isFalse,
-            reason: 'the null-aware entry omits join_ref entirely');
+        expect(
+          beat.containsKey('join_ref'),
+          isFalse,
+          reason: 'the null-aware entry omits join_ref entirely',
+        );
 
         async.elapse(const Duration(seconds: 25));
         expect(
-          transport.last.decodedFrames
-              .where((frame) => frame['event'] == 'heartbeat'),
+          transport.last.decodedFrames.where(
+            (frame) => frame['event'] == 'heartbeat',
+          ),
           hasLength(2),
         );
         client.close();
@@ -492,7 +540,7 @@ void main() {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _connect(transport);
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
         async.elapse(const Duration(seconds: 25));
 
@@ -519,16 +567,25 @@ void main() {
           expect(transport.openCount, i + 1, reason: 'socket ${i + 1} is open');
           transport.last.emitError();
           async.flushMicrotasks();
-          expect(transport.openCount, i + 1,
-              reason: 'a drop never reconnects synchronously');
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'a drop never reconnects synchronously',
+          );
 
           final seconds = expectedSeconds[i];
           async.elapse(Duration(milliseconds: seconds * 1000 - 1));
-          expect(transport.openCount, i + 1,
-              reason: 'attempt ${i + 1} must wait the full ${seconds}s');
+          expect(
+            transport.openCount,
+            i + 1,
+            reason: 'attempt ${i + 1} must wait the full ${seconds}s',
+          );
           async.elapse(const Duration(milliseconds: 1));
-          expect(transport.openCount, i + 2,
-              reason: 'attempt ${i + 1} reconnects at ${seconds}s');
+          expect(
+            transport.openCount,
+            i + 2,
+            reason: 'attempt ${i + 1} reconnects at ${seconds}s',
+          );
         }
 
         client.close();
@@ -546,56 +603,22 @@ void main() {
         }
         expect(transport.openCount, 3);
 
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
         transport.last.emitError();
         async.flushMicrotasks();
 
         async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 4, reason: 'the exponent was reset on join');
+        expect(
+          transport.openCount,
+          4,
+          reason: 'the exponent was reset on join',
+        );
         client.close();
       });
     });
 
-    test(
-      'close() resets the backoff exponent for the next session',
-      () {
-        fakeAsync((async) {
-          final transport = FakeWebSocketTransport();
-          final client = _connect(transport);
-          for (final seconds in const <int>[1, 2, 4]) {
-            transport.last.emitError();
-            async.flushMicrotasks();
-            async.elapse(Duration(seconds: seconds));
-          }
-          expect(transport.openCount, 4);
-
-          client.close();
-          client.connect(
-            config: _config,
-            accessToken: 'jwt',
-            userId: _userId,
-            deviceId: _deviceId,
-            platform: ' iOS ',
-          );
-          async.flushMicrotasks();
-          expect(transport.openCount, 5);
-
-          transport.last.emitError();
-          async.flushMicrotasks();
-          async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 6,
-              reason: 'a fresh session restarts at the one second floor');
-          client.close();
-        });
-      },
-      skip: 'known defect (DEFECT-1): close() sets _closed and tears the '
-          'channel down but never resets _reconnectAttempt, so the next '
-          'session inherits the old exponent. Fix: reset _reconnectAttempt = 0 '
-          'in close().',
-    );
-
-    test('current: close() leaves the previous backoff exponent armed', () {
+    test('close() resets the backoff exponent for the next session', () {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _connect(transport);
@@ -619,14 +642,12 @@ void main() {
 
         transport.last.emitError();
         async.flushMicrotasks();
-
-        // TODO(DEFECT-1): a brand new session waits 2^3 = 8s instead of the 1s
-        // floor because _reconnectAttempt survived close(). When close()
-        // resets it, expect 6 sockets after one second and delete the 7s wait.
         async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 5, reason: 'defect: the 1s floor is lost');
-        async.elapse(const Duration(seconds: 7));
-        expect(transport.openCount, 6, reason: 'defect: waited 8s, not 1s');
+        expect(
+          transport.openCount,
+          6,
+          reason: 'a fresh session restarts at the one second floor',
+        );
         client.close();
       });
     });
@@ -645,87 +666,25 @@ void main() {
           async.flushMicrotasks();
 
           async.elapse(const Duration(seconds: 1));
-          expect(transport.openCount, 2,
-              reason: 'a single failure costs a single backoff step');
+          expect(
+            transport.openCount,
+            2,
+            reason: 'a single failure costs a single backoff step',
+          );
           client.close();
         });
       },
-      skip: 'known defect (DEFECT-2): stream.onError and channel.ready both '
-          'call the non-idempotent _handleDisconnect(), which advances '
-          '_reconnectAttempt and re-arms the timer each time. Fix: make '
-          '_handleDisconnect() ignore reports from a channel that is no longer '
-          '_channel.',
     );
-
-    test('current: a failure on both error paths doubles the backoff step', () {
-      fakeAsync((async) {
-        final transport = FakeWebSocketTransport();
-        final client = _connect(transport);
-        final channel = transport.last;
-        channel.emitError();
-        async.flushMicrotasks();
-        channel.failReady();
-        async.flushMicrotasks();
-
-        // TODO(DEFECT-2): the second _handleDisconnect() cancels the armed 1s
-        // timer and re-arms at 2^1 = 2s.
-        async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 1, reason: 'defect: the 1s retry was lost');
-        async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 2, reason: 'defect: retried at 2s');
-        client.close();
-      });
-    });
   });
 
   group('epoch safety', () {
-    test(
-      'a superseded ready future never tears down the live socket',
-      () {
-        fakeAsync((async) {
-          final transport = FakeWebSocketTransport();
-          final client = _connect(transport, accessToken: 'jwt-1');
-          final orphan = transport.last;
-          expect(orphan.readyCompleted, isFalse);
-
-          client.connect(
-            config: _config,
-            accessToken: 'jwt-2',
-            userId: _userId,
-            deviceId: _deviceId,
-            platform: ' iOS ',
-          );
-          async.flushMicrotasks();
-          expect(transport.openCount, 2);
-          final live = transport.last;
-          live.emitJson(_joinAccepted);
-          async.flushMicrotasks();
-          expect(client.isConnected, isTrue);
-
-          orphan.failReady();
-          async.flushMicrotasks();
-
-          expect(client.isConnected, isTrue,
-              reason: 'a dead epoch must not disconnect the live socket');
-          expect(live.sinkClosed, isFalse);
-          expect(live.hasListener, isTrue);
-          async.elapse(const Duration(minutes: 2));
-          expect(transport.openCount, 2, reason: 'no spurious reconnect');
-          client.close();
-        });
-      },
-      skip: 'known defect (DEFECT-4 / F4): _open() attaches '
-          'channel.ready.then(onError: _handleDisconnect) with no epoch check '
-          'and _closeChannel() cannot detach it, so a superseded handshake '
-          'failure kills the current socket. Fix: capture the channel and '
-          'return unless identical(_channel, channel).',
-    );
-
-    test('current: a superseded ready failure tears down the live socket', () {
+    test('a superseded ready future never tears down the live socket', () {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _connect(transport, accessToken: 'jwt-1');
         final orphan = transport.last;
+        expect(orphan.readyCompleted, isFalse);
+
         client.connect(
           config: _config,
           accessToken: 'jwt-2',
@@ -734,20 +693,24 @@ void main() {
           platform: ' iOS ',
         );
         async.flushMicrotasks();
+        expect(transport.openCount, 2);
         final live = transport.last;
-        live.emitJson(_joinAccepted);
+        _acceptJoin(live);
         async.flushMicrotasks();
         expect(client.isConnected, isTrue);
 
         orphan.failReady();
         async.flushMicrotasks();
 
-        // TODO(DEFECT-4): the orphaned ready error runs _handleDisconnect()
-        // against whatever channel is current, killing the healthy socket.
-        expect(client.isConnected, isFalse, reason: 'defect: live socket lost');
-        expect(live.sinkClosed, isTrue, reason: 'defect: live socket closed');
-        async.elapse(const Duration(seconds: 1));
-        expect(transport.openCount, 3, reason: 'defect: needless reconnect');
+        expect(
+          client.isConnected,
+          isTrue,
+          reason: 'a dead epoch must not disconnect the live socket',
+        );
+        expect(live.sinkClosed, isFalse);
+        expect(live.hasListener, isTrue);
+        async.elapse(const Duration(minutes: 2));
+        expect(transport.openCount, 2, reason: 'no spurious reconnect');
         client.close();
       });
     });
@@ -759,7 +722,7 @@ void main() {
       fakeAsync((async) {
         final transport = FakeWebSocketTransport();
         final client = _connect(transport);
-        transport.last.emitJson(_joinAccepted);
+        _acceptJoin(transport.last);
         async.flushMicrotasks();
         final channel = transport.last;
         expect(channel.hasListener, isTrue);
@@ -769,8 +732,11 @@ void main() {
         async.flushMicrotasks();
 
         expect(channel.sinkClosed, isTrue);
-        expect(channel.hasListener, isFalse,
-            reason: 'the stream subscription is cancelled');
+        expect(
+          channel.hasListener,
+          isFalse,
+          reason: 'the stream subscription is cancelled',
+        );
         expect(async.periodicTimerCount, 0);
         expect(async.nonPeriodicTimerCount, 0);
         expect(client.isConnected, isFalse);

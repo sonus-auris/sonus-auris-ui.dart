@@ -2,10 +2,10 @@
 // configure -> dial -> bind socket -> join handshake -> transport failure ->
 // exponential-backoff redial, with stale per-epoch callbacks still in flight.
 //
-// This is a FAITHFUL transliteration of the shipped Dart, defects included.
-// Five named invariants are therefore expected to produce counterexamples; see
-// formal/ASYNC_MODELS.md for the defect-to-invariant map. `domain_bounds` and
-// `realtime_connection_safety` are the only invariants expected to hold.
+// This is retained as a faithful transliteration of the PRE-HARDENING Dart,
+// defects included. Its counterexamples remain regression fixtures for the bug
+// classes that motivated the pure reducers. The shipped reducer refinement is
+// modeled by rust_presence_lifecycle.qnt and supabase_realtime_lifecycle.qnt.
 //
 // Sources:
 //   lib/src/services/supabase_telemetry_realtime_client.dart
