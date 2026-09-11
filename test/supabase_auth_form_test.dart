@@ -11,10 +11,13 @@ void main() {
     expect(validateAccountEmail('not-an-email'), isNotNull);
     expect(validateAccountEmail('person@example.com'), isNull);
     expect(validateEmailOtpCode(''), isNotNull);
-    expect(validateEmailOtpCode('123'), isNotNull);
+    expect(validateEmailOtpCode('12345'), isNotNull);
     expect(validateEmailOtpCode('12ab56'), isNotNull);
     expect(validateEmailOtpCode('12345a'), isNotNull);
     expect(validateEmailOtpCode('123456'), isNull);
+    expect(validateEmailOtpCode('12345678'), isNull);
+    expect(validateEmailOtpCode('1234567890'), isNull);
+    expect(validateEmailOtpCode('12345678901'), isNotNull);
     expect(validateSupabaseProjectUrl('http://project.supabase.co'), isNotNull);
     expect(validateSupabaseProjectUrl('https://project.supabase.co'), isNull);
     expect(validateSupabaseProjectUrl('http://localhost:54321'), isNull);
@@ -41,46 +44,46 @@ void main() {
     expect(find.byKey(const ValueKey('supabase-code-field')), findsNothing);
   });
 
-  testWidgets('requests a code, reveals the code field, and verifies it', (
-    tester,
-  ) async {
-    final harness = _AuthHarness();
-    addTearDown(harness.dispose);
-    await tester.pumpWidget(harness.build());
+  testWidgets(
+    'requests a code, reveals the field, and verifies an eight-digit code',
+    (tester) async {
+      final harness = _AuthHarness();
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(harness.build());
 
-    await tester.enterText(
-      find.byKey(const ValueKey('supabase-email-field')),
-      '  person@example.com  ',
-    );
-    await tester.tap(find.byKey(const ValueKey('supabase-request-button')));
-    await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('supabase-email-field')),
+        '  person@example.com  ',
+      );
+      await tester.tap(find.byKey(const ValueKey('supabase-request-button')));
+      await tester.pumpAndSettle();
 
-    expect(harness.requestCalls, 1);
-    expect(harness.lastRequestedEmail, 'person@example.com');
-    // The single flow reveals the code field and hides the email-step button.
-    expect(find.byKey(const ValueKey('supabase-code-field')), findsOneWidget);
-    expect(find.byKey(const ValueKey('supabase-request-button')), findsNothing);
-    expect(
-      find.text(
-        'We emailed a 6-digit sign-in code to person@example.com. Enter it to '
-        'continue.',
-      ),
-      findsOneWidget,
-    );
-    expect(find.textContaining('fallback'), findsNothing);
-    expect(find.textContaining('sign-in link'), findsNothing);
+      expect(harness.requestCalls, 1);
+      expect(harness.lastRequestedEmail, 'person@example.com');
+      // The single flow reveals the code field and hides the email-step button.
+      expect(find.byKey(const ValueKey('supabase-code-field')), findsOneWidget);
+      expect(find.byKey(const ValueKey('supabase-request-button')), findsNothing);
+      expect(
+        find.text(
+          'We emailed a sign-in code to person@example.com. Enter it to continue.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('fallback'), findsNothing);
+      expect(find.textContaining('sign-in link'), findsNothing);
 
-    await tester.enterText(
-      find.byKey(const ValueKey('supabase-code-field')),
-      '123456',
-    );
-    await tester.tap(find.byKey(const ValueKey('supabase-verify-button')));
-    await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('supabase-code-field')),
+        '12345678',
+      );
+      await tester.tap(find.byKey(const ValueKey('supabase-verify-button')));
+      await tester.pumpAndSettle();
 
-    expect(harness.submitCalls, 1);
-    expect(harness.lastSubmittedEmail, 'person@example.com');
-    expect(harness.lastSubmittedCode, '123456');
-  });
+      expect(harness.submitCalls, 1);
+      expect(harness.lastSubmittedEmail, 'person@example.com');
+      expect(harness.lastSubmittedCode, '12345678');
+    },
+  );
 
   testWidgets('stays on the email step when the code was not sent', (
     tester,
@@ -104,7 +107,7 @@ void main() {
     );
   });
 
-  testWidgets('blocks verification until the code is six digits', (
+  testWidgets('blocks verification outside the supported OTP length range', (
     tester,
   ) async {
     final harness = _AuthHarness();
@@ -120,12 +123,12 @@ void main() {
 
     await tester.enterText(
       find.byKey(const ValueKey('supabase-code-field')),
-      '123',
+      '12345',
     );
     await tester.tap(find.byKey(const ValueKey('supabase-verify-button')));
     await tester.pump();
 
-    expect(find.text('Enter the 6-digit code from the email.'), findsOneWidget);
+    expect(find.text(supabaseEmailOtpValidationMessage), findsOneWidget);
     expect(harness.submitCalls, 0);
   });
 
