@@ -86,11 +86,12 @@ require_node() {
 
 require_java() {
   command -v java >/dev/null || absent "java is required to run TLC; the manifests pin java = \"21\""
-  local raw major
-  raw=$(java -version 2>&1 | head -n 1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p')
+  local version_text raw major
+  version_text=$(java -version 2>&1) ||
+    absent "a java launcher exists, but no runnable Java runtime is installed"
+  raw=$(printf '%s\n' "$version_text" | head -n 1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p')
   if [[ -z "$raw" ]]; then
-    echo "WARN: could not parse the java version from: $(java -version 2>&1 | head -n 1)" >&2
-    return 0
+    absent "could not parse a runnable Java version from: $(printf '%s\n' "$version_text" | head -n 1)"
   fi
   major=$raw
   if (( major < 17 )); then

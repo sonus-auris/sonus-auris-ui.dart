@@ -1,205 +1,178 @@
-# Provisional manifest consumed directly by GitHub Actions until DEN-565 lands.
+# Manifest for the playback session state machine.
 #
-# NOTE ON EXPECTED FAILURES: unlike realtime_connection.fm.toml and
-# capture_resume.fm.toml, this model is NOT a transliteration of defective
-# shipped code. `playback_session_policy.dart` was authored against these
-# invariants, so the eleven entries in `invariants` are expected to PASS and
-# they -- not the defect list -- are where the content of this model is.
+# WHAT IS NEW HERE. formal/playback_session.qnt models the same machine and its
+# own header says it "has never been typechecked, run, tested or verified" --
+# Quint installs from npm, and the npm registry is unreachable from the
+# environment these models were authored in. formal/tlc/playback_session.tla is
+# a hand-written TLA+ transcription written from the Dart, not from the .qnt,
+# and it has been EXECUTED under the pinned tla2tools jar. Every number under
+# `[verification.executed]` is from a real run.
 #
-# The two entries in `defect_invariants` are expected to produce
-# counterexamples. They were not written to fill the list: each is a state the
-# model reached that the source admits, and each is recorded with its trace in
-# formal/ASYNC_MODELS.md's convention at the definition site in
-# playback_session.qnt. A PASS on either is the signal that a fix landed and
-# the entry should be promoted into `invariants`.
+# DRIFT FOUND BY EXECUTING IT. The .qnt records two live defects. Both are
+# guarded in the Dart as it stands:
 #
-# WHAT WAS ACTUALLY EXECUTED, in the spirit of formal/CHECKERS.md's table:
-#   - this manifest was parsed by a hand-written TOML reader (python3 is 3.10
-#     here and has no tomllib), self-tested first against the three shipped
-#     manifests;
-#   - every name in `invariants`, `defect_invariants`, `witnesses` and both
-#     cross_check lists was checked to resolve to a `val` in the spec, and
-#     every action the test module drives to a disjunct of `step`;
-#   - the transition relation was transcribed by hand into Python and
-#     exhaustively enumerated (292840 reachable states, diameter 19): the
-#     eleven must-pass invariants hold on all of them, all fourteen witnesses
-#     are reachable, and both defect invariants are refuted.
-# NEITHER quint NOR Apalache NOR TLC HAS BEEN RUN. A hand transcription shares
-# no code with the checker it stands in for, and it is evidence about the
-# transcription as much as about the model.
+#   DEFECT 1  `loadSucceeded` installing `playing` over an empty timeline.
+#             Guarded at playback_session_policy.dart:295 --
+#             `if (timeline.isEmpty) return loadFailed(...)`.
+#   DEFECT 2  a seek acknowledgement carrying only a generation, so the first
+#             ack of a scrubber drag clears a latch a later seek still needs.
+#             Guarded at :404 -- `token != state.seekToken`.
+#
+# Both are carried here as SAFETY invariants that must hold, each with a switch
+# that mechanically reintroduces the defect. A fixed defect whose refutation
+# cannot be reproduced on demand is indistinguishable from one that was never
+# modelled. See formal/VACUITY.md.
+#
+# Every line reference in the .qnt is 20-40 lines short of its target for the
+# same reason: the Dart moved and nothing re-checked the model.
 schema_version = 1
 project = "sonus-auris-flutter.dart"
-model = "playback-session-generation-guard-v1"
-language = "quint"
-spec = "formal/playback_session.qnt"
-tests = "formal/playback_session_test.qnt"
+model = "playback-session-v1"
+# Not Quint, for the availability reason above. `verify-all.sh` globs
+# formal/*.toml and filters on language == "quint", so this manifest is skipped
+# there and run through its own step instead.
+language = "tla+"
+spec = "formal/tlc/playback_session.tla"
 main = "playback_session"
-init = "init"
-step = "step"
-invariants = ["playback_session_safety"]
-defect_invariants = [
-  "loaded_has_a_timeline",
-  "seek_ack_matches_its_seek",
-]
-witnesses = [
-  "idle_reached",
-  "loading_reached",
-  "playing_reached",
-  "paused_reached",
-  "failed_reached",
-  "held_seek_applied_reached",
-  "held_seek_dropped_reached",
-  "stale_load_dropped_reached",
-  "stop_raced_load_reached",
-  "position_report_suppressed_reached",
-  "same_request_ignored_reached",
-  "loaded_empty_timeline_reached",
-  "empty_timeline_refuses_seek_reached",
-  "stale_ack_cleared_live_seek_reached",
-]
+init = "Init"
+step = "Next"
+sibling_model = "formal/playback_session.qnt"
+sibling_status = "never-executed -- quint requires an unreachable npm registry"
 
-# Every bound is the smallest value at which the shape it exists to express is
-# still expressible. Nothing here is a performance compromise on a property.
-[bounds]
-sessions = 1
-# Two ids: one to re-request (the no-op at playback_session_policy.dart:239)
-# and one to supersede with. A third adds no new shape.
-playlist_identities = 2
-# Issue -> supersede -> stop. Three is the longest ordering the stale-drop
-# class needs: a generation and two successors.
-generations = 3
-# A scrub landing in the second entry, and a zero-length entry being skipped,
-# are the only structural facts about the mapping. Two entries express both.
-timeline_entries = 2
-# Durations 0..2, so `total` runs 0..4 and a zero-length entry is available.
-entry_duration_ticks = 2
-# empty, one entry, two entries, leading-zero-length. Four timelines cover
-# every branch of `locate` and `positionOf`.
-timeline_alphabet = 4
-# 0..5. The largest probe is past the largest representable `total` (4), so
-# the clamp at playback_timeline.dart:105 is exercised rather than assumed.
-probe_positions = 6
-# One outstanding acknowledgement is the healthy case; two is the smallest
-# number that expresses an ack for a superseded seek arriving while a newer
-# seek is still in flight, which is `seek_ack_matches_its_seek`.
-outstanding_seek_acks = 2
-# GENERATION_GUARD_ENABLED, STOP_BUMPS_GENERATION, LOAD_PHASE_GUARD_ENABLED.
-# Each is set to the shipped value and read only by a mutant action, which is
-# how the negation tests VACUITY.md requires are mechanised here.
-model_switches = 3
-
-[assumptions]
-purity = "PlaybackSessionPolicy is pure: no player, no futures, no clock, no I/O (playback_session_policy.dart:10-13). The model is therefore a model of the policy, not of PlaybackService, which is the only thing that executes the effects"
-engine_model = "the audio engine is the environment. It may deliver a load result, a seek acknowledgement, a position report or a transport change at any time and in any order, may never deliver one at all, and may deliver one under a superseded generation. It is never modelled as failing to obey a command it accepted"
-clock_model = "there is no clock. Durations are integers on the stitched timeline and nothing in the machine advances on its own, so this model states no liveness property -- see [verification] temporal_note"
-file_system_model = "not modelled. Whether a segment's localPath still exists, whether a WAV decodes, and everything PlaybackService does with AudioSession and just_audio are outside the policy and outside this model"
-timeline_model = "PlaybackTimeline is projected to (entry count, entry durations). locate/positionOf collapse to a clamp into [0, total] because that is provably what the pair computes: `found` is the greatest index whose start is <= the clamped position, so `clamped - start(found)` never exceeds `duration(found)`. `timeline_mapping_is_total`, `mapping_roundtrips` and `cursor_offset_within_entry` are the three claims playback_timeline.dart:11-12 names, checked against that projection"
-timeline_omissions = "wallClockAt, positionOfSegment, forSegments, forRange and clipFor are not modelled. They are pure, independently testable, and produce the timeline this model consumes rather than participating in the state machine"
-request_identity = "PlaybackRequest.describesSamePlaylistAs (:84-97) is projected to equality of a playlist id. The window/range/segment discrimination and the DateTime comparison it performs are assumed correct"
-refusal_model = "a transition the policy refuses by returning the state unchanged is modelled as a DISABLED action; `idle` supplies the stutter step. Refusals that carry a ghost -- the stale drops, the same-playlist re-request, the suppressed position report, the seek refused by an empty timeline -- are modelled as ENABLED actions instead, because a witness must be able to fire on them"
-effect_model = "effects are not modelled as objects. LoadPlaylistEffect is modelled by membership in `loads_in_flight`, SeekEffect by an outstanding acknowledgement count, and PlayEffect/PauseEffect/StopEffect not at all -- they are commands whose only modelled consequence is the phase the policy has already set"
-ack_model = "an acknowledgement can only arrive for a SeekEffect that was actually issued. `seek` while loading deliberately issues none (:337-342), so a held seek can never be acknowledged, which is what makes conjunct 2 of `held_seek_is_applied_or_dropped_with_its_load` a real claim"
-error_model = "`String? error` is projected to a code. loadFailed takes `String message` and does not check it for emptiness (:303-307), so `failed_has_a_reason` assumes the caller passes a non-empty one; an empty string would satisfy the null check the policy actually performs"
-transport_duplication = "transportChanged and play/pause coincide in STATE and differ only in effects. Both are modelled so an adapter has a name for the distinction"
-
-[toolchain]
-quint = "0.32.0"
-node = "22"
-java = "21"
-flutter = "3.44.3"
-
-[simulation]
-max_samples = 10000
-max_steps = 30
-
-[verification]
-backend = "apalache"
-max_steps = 12
-profile = "user-gesture-and-engine-callback"
-temporal = []
-temporal_note = "this machine has no timer, no clock and no self-driving transition (see [assumptions] clock_model). Every liveness question about playback -- does a load ever land, does the engine ever acknowledge a seek -- is a property of the environment, not of the policy, and would be a fairness assumption asserted rather than a property checked. No temporal definition is stated rather than one whose only content is its own fairness hypothesis"
-
-# Second engine, so that no property below rests on Apalache alone. Apalache is
-# symbolic (SMT-based) and bounded to `max_steps`; TLC is explicit-state and
-# enumerates the whole reachable graph of this finite model.
-#
-# NOTHING HERE HAS BEEN EXECUTED. See formal/TLC.md.
-[verification.cross_check]
-engine = "tlc"
-tool = "tla2tools.jar"
-tool_pin = "formal/scripts/tla2tools.lock"
-compiler = "quint compile --target=tlaplus"
-runner = "formal/scripts/check-tlc.sh"
-status = "written-by-inspection-never-executed"
-mode = "exhaustive"
-depth = 12
-simulate_traces = 20000
-# Checked by BOTH engines. Expected to pass under both. Named one conjunct at
-# a time so a TLC failure identifies itself instead of naming the aggregate.
-shared_invariants = [
-  "playback_session_safety",
-  "domain_bounds",
-  "position_within_timeline",
-  "idle_is_quiescent",
-  "failed_has_a_reason",
-  "no_stale_result_commits",
-  "single_flight_load",
-  "held_seek_is_applied_or_dropped_with_its_load",
-  "stop_prevents_late_install",
-  "timeline_mapping_is_total",
-  "mapping_roundtrips",
-  "cursor_offset_within_entry",
-]
-# Checked by BOTH engines, and expected to FAIL under both. Under the
-# expected-failure convention in ASYNC_MODELS.md a counterexample is the
-# deliverable; the cross-check value is that two unrelated algorithms agree the
-# trace exists, which rules out "the counterexample is an Apalache encoding
-# artefact".
-shared_defect_invariants = [
-  "loaded_has_a_timeline",
-  "seek_ack_matches_its_seek",
-]
-# Empty on purpose: this model states no temporal property, so there is nothing
-# here that only TLC can express. See [verification] temporal_note.
-tlc_only_properties = []
-fairness_note = "no fairness module, because no temporal property is stated. If one is added later it will need weak fairness on the engine callbacks -- load_succeeded_*, seek_applied, position_reported -- and deliberately none on request_new_playlist or stop, which are user gestures"
-tlc_contribution = "removes the 12-step horizon, and enumerates the whole reachable graph of a model whose timeline alphabet is small enough for that to terminate"
-apalache_contribution = "produces ITF counterexamples the traces pipeline consumes; tractable if explicit-state enumeration blows up"
-agreement_note = "agreement proves the property holds on the MODEL under two independent checking algorithms; it proves nothing about lib/src/services/playback_session_policy.dart, about the Quint-to-TLA+ compilation, or about the timeline projection and bounds both engines share"
-
-[traces]
-format = "itf"
-model_based_testing_metadata = true
-count = 8
-max_steps = 20
-
-[adapters.dart]
-strategy = "json-lines-itf-driver"
-targets = [
+sources = [
   "lib/src/services/playback_session_policy.dart",
   "lib/src/services/playback_timeline.dart",
   "lib/src/services/playback_service.dart",
-  "lib/src/models/recording_segment.dart",
-]
-status = "no-adapter-yet-model-is-the-only-checker"
-implemented_claims = [
-  "every-asynchronous-result-carries-its-generation",
-  "a-superseded-generation-is-dropped-rather-than-applied",
-  "request-allocates-its-generation-before-issuing-the-load",
-  "stop-allocates-a-generation-so-a-late-load-cannot-install",
-  "a-seek-issued-while-loading-is-held-and-applied-on-arrival",
-  "reported-positions-are-ignored-while-a-seek-is-outstanding",
-  "re-requesting-the-loaded-playlist-does-not-rebuild-it",
-  "locate-clamps-into-range-rather-than-refusing",
-]
-remaining_claims = [
-  "refuse-or-name-a-successful-load-of-an-empty-playlist",
-  "give-a-seek-acknowledgement-an-identity-of-its-own",
-  "wire-PlaybackService-onto-the-policy-so-the-model-has-a-caller",
-  "replay-manifest-generated-ITF-through-the-production-PlaybackSessionPolicy",
-  "check-that-PlaybackTimeline.forRange-and-_rangeSourceForSegment-still-agree",
 ]
 
-[adapters.typescript]
-strategy = "json-lines-itf-driver"
-status = "not-planned-playback-is-flutter-only"
+invariants = [
+  "TypeOK",
+  "PositionWithinTimeline",
+  "IdleIsQuiescent",
+  "FailedHasAReason",
+  "LoadedHasATimeline",
+  "SeekAckMatchesItsSeek",
+  "StopPreventsLateInstall",
+  "NoStaleResultCommits",
+  "SingleFlightLoad",
+  "HeldSeekBelongsToItsLoad",
+  "LatchImpliesSeekable",
+  "TimelineMappingIsTotal",
+  "MappingRoundtrips",
+]
+
+# There are none. Unlike android_action_matrix.fm.toml, this model has no
+# entry expected to produce a counterexample: the two the .qnt expected are
+# both fixed and have been promoted into `invariants` above. An empty list is
+# the honest value; a defect list padded to look thorough is worse than none.
+defect_invariants = []
+
+# Each expected to be REFUTED. The refutation is the reachability proof.
+witnesses = [
+  "WLoadingReached",
+  "WPlayingReached",
+  "WPausedReached",
+  "WFailedReached",
+  "WIdleAfterUseReached",
+  "WHeldSeekApplied",
+  "WHeldSeekDropped",
+  "WStaleResultDropped",
+  "WPositionSuppressed",
+  "WSameRequestIgnored",
+  "WEmptyLoadBecameFailure",
+  "WTwoLiveSeeks",
+  "WLoadOutlivesAStop",
+  "WStaleResultArrives",
+]
+
+[negation_tests]
+# switch -> the invariant that must be refuted when the switch is FALSE.
+# Executed by formal/scripts/check-playback-session-tlc.sh negations.
+EmptyLoadGuard = "LoadedHasATimeline"
+SeekTokenGuard = "SeekAckMatchesItsSeek"
+GenerationGuard = "NoStaleResultCommits"
+"StopBumpsGeneration+LoadPhaseGuard" = "StopPreventsLateInstall"
+
+[bounds]
+max_generation = 3
+max_seek_token = 2
+timelines = 4
+probe_positions = 6
+playlists = 2
+
+[assumptions]
+abstraction = "ordering and staleness only; nothing is claimed about audio, decoding, buffering or wall-clock timing"
+generations = "three express issue -> supersede -> stop, the longest ordering the stale-drop class needs: a generation and two successors"
+seek_tokens = "two is the smallest number that can express an acknowledgement for a superseded seek arriving while a newer seek is still outstanding, which is the shape DEFECT 2 is about"
+timelines = "empty, one entry, two entries, and two entries with a LEADING ZERO-LENGTH entry. The last is what makes the tie-resolves-to-the-later-index rule at playback_timeline.dart:108-109 checked rather than assumed"
+probe_positions = "0..5, where 5 is past the largest representable total (3), so the clamp in locate is exercised rather than assumed"
+playlists = "describesSamePlaylistAs is projected onto equality of an id: one to re-request (the no-op branch) and one to supersede with"
+ghost_projection = "the nine monotone ghosts are projected out of VIEW for the safety run; the witness runs use no VIEW, because a ghost projected out of the dedup key can hide the very state a witness is trying to reach"
+deadlock = "not checked. Running out of generations is a modelling bound, not an app state, so a deadlock report here would name the bound"
+effects = "PlaybackTransition.effects are not modelled as objects. Their consequences are: a SeekEffect becomes an entry in `acks`, a LoadPlaylistEffect an entry in `loads`"
+
+[toolchain]
+java = "21"
+tla2tools = "1.8.0"
+
+[verification]
+backend = "tlc"
+tool = "tla2tools.jar"
+tool_pin = "formal/scripts/tla2tools.lock"
+compiler = "none -- formal/tlc/playback_session.tla is hand-written"
+runner = "formal/scripts/check-playback-session-tlc.sh"
+mode = "exhaustive"
+view = "Core"
+status = "executed-2026-08-23"
+
+[verification.executed]
+safety = "60,959 states generated, 5,079 distinct, complete state graph depth 14, no error found. All 13 conjuncts of PlaybackSessionSafety held."
+witnesses = "14/14 refuted, counterexamples of 2-5 states. Every situation the invariants talk about is reachable."
+negation_tests = "4/4 -- each guard, when mechanically removed, refutes the invariant it protects, at depths 3-6."
+mutation_matrix = """
+Every switch was also run alone against the whole safety conjunction:
+
+  GenerationGuard      off ->  VIOLATED
+  EmptyLoadGuard       off ->  VIOLATED
+  SeekTokenGuard       off ->  VIOLATED
+  StopBumpsGeneration  off ->  held
+  LoadPhaseGuard       off ->  held
+  both of the last two off ->  VIOLATED
+
+FINDING: the generation bump in `stop` (policy:462) and the `phase != loading`
+half of the load guards (policy:284, :339) are individually removable without
+refuting any modelled property. Only together do they matter. That is defence
+in depth and it is deliberate, but it means a future refactor can delete either
+one, see every check stay green, and be right -- and deleting the second is the
+bug. Neither should be touched without the other.
+"""
+counterexample_defect_2 = """
+The refutation of SeekAckMatchesItsSeek with SeekTokenGuard off is exactly the
+scrubber drag the Dart comment at policy:398-401 describes:
+
+  RequestNew(1); LoadSucceededNoSeek(1, single-entry timeline);
+  SeekOnLoaded(0)  -> acks = {(g1,t1)}, pend = 0, stok = 1
+  SeekOnLoaded(0)  -> acks = {(g1,t1),(g1,t2)}, stok = 2
+  SeekApplied(g1,t1) -> pend cleared while (g1,t2) is still outstanding
+
+With the guard on, that ack does not match and is dropped instead.
+"""
+
+[cross_check]
+# What this does NOT establish.
+model_vs_dart = "none. TLC checks the TLA+ module. The module was written from the Dart by hand, so a transcription error is possible and would not be caught here. The Dart-level evidence is test/playback_session_policy_test.dart and test/playback_timeline_test.dart."
+reference_model = "formal/playback_reference_model.py + check_playback_reference.py is a THIRD model of this machine and it is executed. It is concrete where this one is abstract -- microsecond durations, real timeline arithmetic, ClippingAudioSource bounds -- and randomised where this one is exhaustive. Neither subsumes the other; agreement covers their intersection. The two history properties this module proves exhaustively (SeekAckMatchesItsSeek, NoStaleResultCommits) were added to its invariant list and mutation-tested there: removing the seek-token check refutes the first from a 3-step sequence, removing the generation check in load_succeeded refutes the second."
+quint_sibling = "formal/playback_session.qnt covers the same machine and remains unexecuted. Agreement between it and this module has NOT been established, because one of them has never been run. Where they disagree -- the two defects, and the raw-vs-resolved pendingSeek asymmetry -- this module follows the Dart."
+next = "run `quint verify formal/playback_session.qnt` in an environment with npm, then reconcile. Disagreement is a question, not a failure."
+
+[adapters.dart]
+strategy = "none-yet"
+status = "the Dart tests were written independently and are not driven from this model"
+targets = [
+  "test/playback_session_policy_test.dart",
+  "test/playback_timeline_test.dart",
+]
+remaining_claims = [
+  "generate-a-trace-corpus-from-this-model-and-replay-it-against-PlaybackSessionPolicy",
+  "execute-the-quint-sibling-and-reconcile",
+]

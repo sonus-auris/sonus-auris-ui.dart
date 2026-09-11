@@ -207,6 +207,17 @@ class State:
     seek_token: int = 0
     error: Optional[str] = None
 
+    # Monotone ghosts. Two of the properties this machine is built around are
+    # about a SEQUENCE of transitions, not about any one state, so a checker
+    # that only looks at states cannot see them. Carrying them here lets
+    # `check_invariants` state them without restructuring the checker.
+    #
+    # `formal/tlc/playback_session.tla` proves both exhaustively within its
+    # bounds; these make the randomised pass -- which runs at real microsecond
+    # durations and past those bounds -- cover them too.
+    ack_cleared_live_seek: bool = False
+    stale_result_committed: bool = False
+
     @property
     def is_loaded(self) -> bool:
         return self.phase in (Phase.playing, Phase.paused)
@@ -232,6 +243,7 @@ def request(s: State, r: Request) -> Transition:
 def load_succeeded(s: State, generation: int, timeline: PlaybackTimeline) -> Transition:
     if generation != s.generation or s.phase is not Phase.loading:
         return s, []
+    _stale = generation != s.generation
     if timeline.is_empty:
         return load_failed(s, generation, "No local audio in that range.")
     effects: List[Effect] = []
@@ -250,7 +262,8 @@ def load_succeeded(s: State, generation: int, timeline: PlaybackTimeline) -> Tra
     effects.append(Effect("play", generation))
     return replace(s, phase=Phase.playing,
                    timeline=timeline, position=position,
-                   pending_seek=pending, seek_token=token, error=None), effects
+                   pending_seek=pending, seek_token=token, error=None,
+                   stale_result_committed=s.stale_result_committed or _stale), effects
 
 
 def load_failed(s: State, generation: int, message: str) -> Transition:
@@ -278,19 +291,30 @@ def seek(s: State, position: int) -> Transition:
 def seek_applied(s: State, generation: int, token: int) -> Transition:
     if generation != s.generation or token != s.seek_token or s.pending_seek is None:
         return s, []
-    return replace(s, pending_seek=None), []
+    # The token check above is what makes a scrubber drag safe: a drag issues
+    # many seeks under ONE generation, and a generation-only check would let
+    # the FIRST acknowledgement clear a latch the LAST seek still needs. The
+    # thumb would then snap back to where the audio still is, under the
+    # finger. `token != s.seek_token` means only the newest seek can clear it,
+    # so the ghost below can never be set while the guard is there -- which is
+    # the point: remove the guard and the randomised pass starts failing.
+    return replace(s, pending_seek=None,
+                   ack_cleared_live_seek=s.ack_cleared_live_seek
+                   or token < s.seek_token), []
 
 
 def position_reported(s: State, generation: int, position: int) -> Transition:
     if generation != s.generation or not s.is_loaded or s.pending_seek is not None:
         return s, []
+    _stale = generation != s.generation
     c = s.timeline.locate(position)
     if c is None:
         return s, []
     resolved = s.timeline.position_of(c)
     if resolved == s.position:
         return s, []
-    return replace(s, position=resolved), []
+    return replace(s, position=resolved,
+                   stale_result_committed=s.stale_result_committed or _stale), []
 
 
 def play(s: State) -> Transition:
@@ -334,11 +358,17 @@ def check_invariants(s: State) -> List[str]:
         if s.timeline.is_not_empty or s.pending_seek is not None or s.position != 0:
             bad.append("idle_is_quiescent")
     if s.is_loaded and s.timeline.is_empty:
+        # Was checked twice here. Harmless, but a duplicated invariant makes a
+        # count of "how many properties hold" wrong, and it reads as though
+        # two different things are being asserted.
         bad.append("loaded_has_a_timeline")
     if s.phase is Phase.failed and s.error is None:
         bad.append("failed_has_a_reason")
-    if s.is_loaded and s.timeline.is_empty:
-        bad.append("loaded_has_a_timeline")
     if s.pending_seek is not None and s.phase is Phase.idle:
         bad.append("pending_seek_needs_a_session")
+    # The two history properties. See the ghosts on `State`.
+    if s.ack_cleared_live_seek:
+        bad.append("seek_ack_matches_its_seek")
+    if s.stale_result_committed:
+        bad.append("no_stale_result_commits")
     return bad

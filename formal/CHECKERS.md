@@ -14,13 +14,18 @@ checked — and are marked as such there.
 
 ## Read this before reading the tables
 
-**No engine in this repository has produced a result.** Every status below is
-`WRITTEN`, never `PASS` or `FAIL`. Nothing was runnable: there was no network,
-so quint, Apalache and `tla2tools.jar` could none of them be installed. The
+**The direct TLA+ playback checker has produced a result; the Quint-derived
+rows below have not.** Quint and Apalache still require package-registry
+dependencies that were unavailable when those models were authored. The
 models themselves carry the same caveat —
 [`ASYNC_MODELS.md`](ASYNC_MODELS.md) says outright that neither async model has
 been typechecked, and expects the `temporal` definitions to be the first thing
 that fails.
+
+The hand-written [`tlc/playback_session.tla`](tlc/playback_session.tla) has a
+different boundary: it was written from the Dart and checked directly with the
+pinned TLA+ 1.8.0 jar. It is not evidence that the sibling Quint model is valid,
+and it is not a proof of source-to-model equivalence.
 
 What was actually executed:
 
@@ -30,6 +35,7 @@ What was actually executed:
 | `scripts/verify-all.sh` | `bash -n`, then `verify-all.sh list` | syntax OK; manifest parsing and tool probing work |
 | `fm.toml`, `realtime_connection.fm.toml`, `capture_resume.fm.toml`, `scripts/tla2tools.lock` | `python3 -c "import tomllib; tomllib.load(...)"` | parse OK |
 | `tlc/*.fairness.tla` | nothing — SANY was not available | **unparsed** |
+| `tlc/playback_session.tla` via `scripts/check-playback-session-tlc.sh` | exhaustive safety, 14 reachability witnesses, 4 negation tests | **PASS** — 60,959 generated states, 5,079 distinct states, depth 14; all witnesses and negations refuted as expected |
 
 The fairness modules are the least-checked artefact here. They name compiled
 TLA+ operators (`dial_from_timer`, `join_reply`, the seven watchdog tick
@@ -42,6 +48,7 @@ assumption; see "Compatibility hazards" in [`TLC.md`](TLC.md).
 | --- | --- | --- | --- |
 | **Apalache** via `quint verify` | symbolic, SMT-based, bounded to `max_steps` | the `.qnt` models | — (this is the baseline) |
 | **TLC** via [`scripts/check-tlc.sh`](scripts/check-tlc.sh) | explicit-state, enumerates the reachable graph | TLA+ compiled from the same `.qnt` | different algorithm, no shared solver, no step bound, different failure mode — and it takes fairness from its configuration, which is what the temporal properties need |
+| **playback TLC** via [`scripts/check-playback-session-tlc.sh`](scripts/check-playback-session-tlc.sh) | explicit-state, bounded finite model | hand-written TLA+ derived from the Dart playback policy | independent of the unexecuted Quint sibling; source-to-model equivalence remains an explicit gap |
 | **retention journal** via `retention_journal_model.py` | hand-written Python enumeration | its own crash-recovery abstraction | different tool, different model — but of a different thing |
 
 There is **no checker in this repository that reads production Dart.** That is
@@ -58,9 +65,26 @@ to both engines identically.
 ## The matrix
 
 Status legend: **WRITTEN** = the artefact exists and has never been run.
+**PASS** = the named checker completed on the stated finite model and bounds.
 **expected FAIL** = a `defect_invariants` entry; a counterexample is the
 deliverable, and a pass means a fix landed. **N/A** = the engine cannot express
 it.
+
+### `playback_session.tla` — generation-guarded playback
+
+The direct TLA+ model is documented in
+[`PLAYBACK_SESSION.md`](PLAYBACK_SESSION.md), and its exact bounds and executed
+counts are recorded in [`playback_session.fm.toml`](playback_session.fm.toml).
+
+| Obligation set | TLC result | Boundary |
+| --- | --- | --- |
+| 13-conjunct `PlaybackSessionSafety` | **PASS** | 60,959 generated / 5,079 distinct states; complete graph depth 14 |
+| 14 reachability witnesses | **PASS** | every witness produced its expected counterexample in 2–7 states |
+| 4 guard-removal negations | **PASS** | every mutation refuted the invariant it protects in 3–7 states |
+
+This is exhaustive only within three generations, two seek tokens, four
+timelines, and six probe positions. The sibling `playback_session.qnt` remains
+unexecuted and is not counted as a second engine.
 
 ### `segment_lifecycle.qnt` — encrypted segment lifecycle
 
@@ -183,14 +207,13 @@ formal/scripts/verify-all.sh all    # every checker, then the matrix
 STRICT=1 formal/scripts/verify-all.sh all   # a skip is a failure (release gate)
 ```
 
-Individual engines: `verify-all.sh quint | apalache | tlc | retention`. A
-missing tool produces a named `SKIP` in the matrix, never a silent pass. That is
+Individual engines: `verify-all.sh quint | apalache | tlc | playback-tlc |
+retention`. A missing tool produces a named `SKIP` in the matrix, never a silent pass. That is
 the one place this runner diverges from `flags-2-env`'s
 `scripts/formal-check.sh`, which hard-fails because it always runs inside a nix
 shell; the reasoning is in the header of `verify-all.sh`.
 
 TLC needs `tla2tools.jar`, which is fetched and pinned rather than committed;
 [`TLC.md`](TLC.md) says where it comes from and
-[`scripts/tla2tools.lock`](scripts/tla2tools.lock) is the pin. **The checksum in
-that file is a placeholder** and `check-tlc.sh` fails closed until a real one is
-recorded.
+[`scripts/tla2tools.lock`](scripts/tla2tools.lock) is the verified SHA-256 pin.
+Both TLC runners fail closed when the jar is absent or does not match it.
