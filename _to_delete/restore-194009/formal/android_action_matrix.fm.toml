@@ -1,0 +1,249 @@
+# Manifest for the Android action matrix: the complete catalogue of the app's
+# user-invocable actions, the state machine they drive, and the two engines that
+# check it.
+#
+# NOTE ON EXPECTED FAILURES: this model is a faithful transliteration of the
+# shipped Dart, defects included. The six conjuncts of `AndroidActionMatrixSafety`
+# are expected to pass. The eight entries in `defect_invariants` are expected to
+# produce counterexamples; CI should treat a PASS there as the signal that a fix
+# landed and the entry should be promoted into `invariants`.
+#
+# UNLIKE every other manifest in this directory, both engines named here have
+# actually been executed. See `verification_status` at the bottom.
+schema_version = 1
+project = "sonus-auris-flutter.dart"
+model = "android-action-matrix-v1"
+# Not Quint: `verify-all.sh`'s Quint planner globs formal/*.toml and filters on
+# language == "quint", so this manifest is deliberately skipped there and is run
+# through its own step instead. The reason is availability, not preference --
+# `quint` installs from npm, and the npm registry is unreachable from the
+# environment this model was authored and run in.
+language = "python"
+spec = "formal/android_action_model.py"
+main = "android_action_matrix"
+init = "Init"
+step = "Next"
+
+invariants = [
+  "domain_bounds",
+  "capture_start_requires_authorisation",
+  "signed_out_never_records",
+  "user_stop_clears_the_latch",
+  "upload_starts_only_when_allowed",
+  "disposed_holds_no_work",
+  "locked_account_never_records",
+]
+
+defect_invariants = [
+  "playback_has_audio_to_play",
+  "resume_latch_has_an_owner",
+  "authorisation_loss_stops_capture",
+  "upload_aborts_when_the_gate_closes",
+  "retention_never_clobbers_an_upload",
+  "enumeration_always_recovers",
+  "watchdog_makes_progress",
+  "capture_death_is_observed",
+  "capture_needs_a_checked_permission",
+]
+
+witnesses = [
+  "recording_reached",
+  "interrupted_recording_reached",
+  "auto_resume_succeeded_reached",
+  "upload_and_retention_overlap_reached",
+  "offline_with_pending_uploads_reached",
+  "relaunch_after_kill_reached",
+  "mfa_raised_mid_session_reached",
+  "revoked_device_reached",
+  "stop_while_latched_reached",
+  "start_attempt_while_unauthorised_reached",
+  "drain_attempt_while_blocked_reached",
+  "mfa_check_failed_reached",
+  "mfa_enrollment_required_reached",
+  "playback_loading_reached",
+  "playback_paused_reached",
+  "seek_while_loading_reached",
+  "playback_outlived_its_audio_reached",
+]
+
+[bounds]
+# Each mirrors a `BOUNDS` entry in formal/android_action_model.py and a `==`
+# definition in formal/tlc/android_action_matrix.tla. They must agree, or the
+# two engines are checking different models.
+stall_ticks = 2
+auto_resume_budget = 2
+max_local_segments = 2
+max_pending_uploads = 2
+max_index_writers = 2
+abstract_actions = 80
+catalogued_actions = 311
+playback_phases = 4
+
+[assumptions]
+abstraction = "ordering only; nothing is claimed about audio, timing, layout or payloads"
+stall_threshold = "6s over a 1s watchdog, compressed to two ticks -- the smallest value that still distinguishes 'does not fire on the first quiet tick' from 'fires immediately'"
+auto_resume_budget = "_maxAutoResumesPerMinute = 4, compressed to 2; the property is exhaustion, not the exact count"
+retention_deadline = "the 100-hour plaintext ceiling is abstracted to a boolean; deadlines are not modelled"
+crash_model = "PROCESS_DEATH clears volatile state and preserves persisted index and journal state; APP_RELAUNCH re-enters"
+ghost_projection = "the ten monotone ghosts are projected out of the dedup key (Python) and out of VIEW (TLC); invariants are still evaluated on the unprojected state, so no counterexample is lost"
+network_model = "the transfer gate is evaluated once at drain start, as production does"
+navigation = "which of the five destinations is selected is not tracked: NAV_DESTINATION is a stutter whose only role is to appear in orders"
+
+[toolchain]
+python = "3.11"
+java = "21"
+tla2tools = "1.8.0"
+flutter = "3.44.3"
+
+[simulation]
+# `--fuzz`: randomised walks past the exhaustive depth bound.
+max_samples = 4000
+max_steps = 30
+
+[verification]
+backend = "explicit-bfs"
+max_depth = 7
+profile = "exhaustive-to-depth"
+note = """
+The Python engine is exhaustive to a DEPTH bound, not over the whole reachable
+set: every action sequence of length <= max_depth is taken, in every order the
+guards admit, and every invariant is evaluated in every state those orders
+reach. The reachable set itself is far larger, which is what the TLC cross-check
+below is for.
+"""
+
+[verification.cross_check]
+# SCOPE. The TLA+ module is NOT a transliteration of the whole Python model. It
+# carries 37 of the 44 state fields and 39 of the 80 actions -- the
+# capture / upload / retention core. What it leaves out and why is recorded
+# machine-checkably in tool/action_catalog/check_engine_parity.py, which runs in
+# the `android-matrix` step and fails when the two engines drift apart or when
+# a recorded reason goes stale. Read "10.2M states, no error found" as covering
+# that core, not the app.
+#
+# Playback in particular is NOT covered here. It has its own module,
+# formal/tlc/playback_session.tla, at five-phase fidelity with a generation and
+# seek-token discipline this coarse encoding could not express.
+engine = "tlc"
+tool = "tla2tools.jar"
+tool_pin = "formal/scripts/tla2tools.lock"
+compiler = "none -- formal/tlc/android_action_matrix.tla is hand-written"
+runner = "formal/scripts/check-android-matrix-tlc.sh"
+status = "executed-2026-08-23"
+mode = "exhaustive"
+view = "Core"
+shared_invariants = ["AndroidActionMatrixSafety"]
+shared_defect_invariants = [
+  "ResumeLatchHasAnOwner",
+  "AuthorisationLossStopsCapture",
+  "UploadAbortsWhenTheGateCloses",
+  "RetentionNeverClobbersAnUpload",
+  "EnumerationAlwaysRecovers",
+  "WatchdogMakesProgress",
+  "CaptureDeathIsObserved",
+  "CaptureNeedsACheckedPermission",
+]
+tlc_only_properties = [
+  "RequestIsEventuallyHandled",
+  "CaptureEventuallyRecovers",
+  "WatchdogCanAlwaysArmAgain",
+]
+tlc_only_note = "liveness is TLC-only: the Python engine checks states, not behaviours. The three properties live in formal/tlc/android_capture_liveness.tla, a separate and much smaller module -- temporal checking walks the behaviour graph, and the VIEW that makes the matrix exhaustible interacts badly with it."
+fairness_module = "formal/tlc/android_capture_liveness.tla"
+fairness_note = "strong fairness on ConsumerRestarts (a stream subscriber acts whenever a request is outstanding and the gate is open; weak fairness would need the gate open CONTINUOUSLY, which a flickering interruption defeats), weak fairness on the platform timers and callbacks -- WatchdogFires, PluginDelivers, InterruptionEnds, RateWindowExpires, MicRegranted. Deliberately NO fairness on InterruptionBegins, MicRevoked, StreamErrors, ConsumerRateLimited or ConsumerRestartFails: those are the environment and the failures under test, so the checker is free to stop them. A violation therefore happens in the world where everything that could help already did."
+tlc_contribution = "removes the depth-7 horizon: the complete reachable state graph is 10,204,704 distinct states at depth 32, and every safety conjunct held across all of them"
+python_contribution = "produces the sequence corpora the Dart harnesses replay, the shrunk fuzz counterexamples, and the executable negation tests"
+scope_gate = "tool/action_catalog/check_engine_parity.py"
+scope_note = "37/44 state fields, 39/80 actions. 22 of the 41 Python-only actions are provably stutters; 11 touch only out-of-scope fields; 8 are real gaps with recorded reasons."
+agreement_note = "the two engines agree, ON THE 39 ACTIONS AND 37 FIELDS THEY SHARE: six safety properties hold and eight defect properties are refuted. That is a claim about the MODEL under two independent checking algorithms. It says nothing about the Dart implementation, and nothing about whether the abstraction is faithful -- the source correspondence in formal/ANDROID_ACTION_MATRIX.md is where that is argued."
+
+[verification.executed]
+# The numbers below are from real runs, not from inspection. This is the first
+# manifest in this directory that can say so.
+python_engine = "exhaustive to depth 7: 79,408 reachable states, 489,951 transitions, 1,146,706 non-vacuous invariant obligations, 0 safety violations, 7/7 safety invariants held, 9/9 defect invariants refuted, 17/17 witnesses reached"
+python_fuzz = "4,000 random walks x 30 steps = 120,000 steps, 0 safety violations (re-run against the 80-action alphabet)"
+negation_tests = "7/7 -- every structural safety invariant is refuted when its guard is mechanically removed, at depths 5-7"
+engine_parity = "37 of 44 state fields and 39 of 80 actions are carried by BOTH engines. Of the 41 Python-only actions, 22 are provably stutters (a second engine over them would add no state), 11 change only fields listed as out of scope for TLA+, and 8 change a shared field and are genuinely absent, each with a recorded reason. DERIVED by tool/action_catalog/check_engine_parity.py, which runs the Python engine and records which fields each action can actually change -- not asserted. That checker was mutation-tested: 7 injected defects, 7 caught, one per check P1-P5."
+tlc_safety = "155,352,817 states generated, 10,204,704 distinct, 0 left on queue, complete state graph depth 32, no error found, 4min46s"
+tlc_defects = "8/8 refuted, counterexamples of 4-9 states"
+ordered_pairs = "6,400 ordered pairs over 80 abstract actions; 4,609 realisable with a shortest witness trace each; the 1,791 unrealisable ones are enumerated, not omitted"
+exhaustive_sequences = "66,121 sequences to depth 7"
+tlc_liveness = "control RequestIsEventuallyHandled HELD; CaptureEventuallyRecovers and WatchdogCanAlwaysArmAgain both VIOLATED with 5-state counterexamples; a genuine DEADLOCK is reachable in 4 actions (MicRevoked; ConsumerRestartFails; RateWindowExpires; MicRegranted)"
+dart_contracts = "check_dart_contracts.py passes on all four harness files and was mutation-tested: 6 injected defects, 6 caught, covering all four checks D1-D4"
+
+[traces]
+format = "json"
+model_based_testing_metadata = true
+exhaustive_sequences = "test/generated/action_sequences_exhaustive.json"
+ordered_pairs = "test/generated/action_pairs.json"
+counterexamples = "test/generated/action_counterexamples.json"
+fuzz_seeds = "test/generated/action_fuzz_seeds.json"
+
+[adapters.dart]
+strategy = "corpus-replay-against-the-real-AppController"
+targets = [
+  "lib/main.dart",
+  "lib/src/app/app_controller.dart",
+  "lib/src/services/capture_resume_coordinator.dart",
+  "lib/src/services/background_capture_service.dart",
+  "lib/src/services/segment_index.dart",
+  "lib/src/services/transfer_gate_evaluator.dart",
+  "test/generated/action_matrix_replay_test.dart",
+  "test/generated/action_sequence_fuzz_test.dart",
+  "integration_test/android_action_matrix_test.dart",
+]
+status = "written-never-compiled"
+implemented_claims = [
+  "every-affordance-and-command-enumerated-from-source",
+  "catalog-drift-gated-by-anchored-overrides",
+  "ordered-pair-corpus-generated-from-a-checked-model",
+  "defect-counterexamples-are-executable-traces",
+]
+remaining_claims = [
+  "compile-and-run-the-dart-harnesses",
+  "bind-the-13-device-only-actions-through-adb",
+  "replay-the-corpus-on-a-physical-handset",
+  "promote-a-defect-invariant-once-its-fix-lands",
+]
+
+[procedures.android_action_matrix]
+schema_version = 1
+id = "sonus-android-action-matrix-v1"
+model = "formal/android_action_model.py"
+runner = "python3"
+adapter_protocol = "json-stdin/v1"
+claim = "bounded-action-ordering-abstraction"
+transition_depth = 7
+invariants = [
+  "domain_bounds",
+  "capture_start_requires_authorisation",
+  "signed_out_never_records",
+  "user_stop_clears_the_latch",
+  "upload_starts_only_when_allowed",
+  "disposed_holds_no_work",
+]
+production_symbols = [
+  "AppController",
+  "SegmentRecorder",
+  "CaptureResumeCoordinator",
+  "BackgroundCaptureService",
+  "SegmentIndex",
+  "TransferGateEvaluator",
+]
+refinement_status = "required"
+
+[catalog]
+# The action alphabet is generated from source, not written by hand.
+source = "formal/android_actions.json"
+builder = "tool/action_catalog/build_catalog.py"
+gate = "tool/action_catalog/verify_catalog.py"
+extractors = [
+  "tool/action_catalog/extract_affordances.py",
+  "tool/action_catalog/extract_commands.py",
+]
+ui_affordances = 163
+app_controller_commands = 78
+platform_events = 46
+hostile_inputs = 10
+anchored_overrides = 39
+unclassified = 0

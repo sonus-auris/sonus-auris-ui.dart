@@ -1,0 +1,178 @@
+# Manifest for the playback session state machine.
+#
+# WHAT IS NEW HERE. formal/playback_session.qnt models the same machine and its
+# own header says it "has never been typechecked, run, tested or verified" --
+# Quint installs from npm, and the npm registry is unreachable from the
+# environment these models were authored in. formal/tlc/playback_session.tla is
+# a hand-written TLA+ transcription written from the Dart, not from the .qnt,
+# and it has been EXECUTED under the pinned tla2tools jar. Every number under
+# `[verification.executed]` is from a real run.
+#
+# DRIFT FOUND BY EXECUTING IT. The .qnt records two live defects. Both are
+# guarded in the Dart as it stands:
+#
+#   DEFECT 1  `loadSucceeded` installing `playing` over an empty timeline.
+#             Guarded at playback_session_policy.dart:295 --
+#             `if (timeline.isEmpty) return loadFailed(...)`.
+#   DEFECT 2  a seek acknowledgement carrying only a generation, so the first
+#             ack of a scrubber drag clears a latch a later seek still needs.
+#             Guarded at :404 -- `token != state.seekToken`.
+#
+# Both are carried here as SAFETY invariants that must hold, each with a switch
+# that mechanically reintroduces the defect. A fixed defect whose refutation
+# cannot be reproduced on demand is indistinguishable from one that was never
+# modelled. See formal/VACUITY.md.
+#
+# Every line reference in the .qnt is 20-40 lines short of its target for the
+# same reason: the Dart moved and nothing re-checked the model.
+schema_version = 1
+project = "sonus-auris-flutter.dart"
+model = "playback-session-v1"
+# Not Quint, for the availability reason above. `verify-all.sh` globs
+# formal/*.toml and filters on language == "quint", so this manifest is skipped
+# there and run through its own step instead.
+language = "tla+"
+spec = "formal/tlc/playback_session.tla"
+main = "playback_session"
+init = "Init"
+step = "Next"
+sibling_model = "formal/playback_session.qnt"
+sibling_status = "never-executed -- quint requires an unreachable npm registry"
+
+sources = [
+  "lib/src/services/playback_session_policy.dart",
+  "lib/src/services/playback_timeline.dart",
+  "lib/src/services/playback_service.dart",
+]
+
+invariants = [
+  "TypeOK",
+  "PositionWithinTimeline",
+  "IdleIsQuiescent",
+  "FailedHasAReason",
+  "LoadedHasATimeline",
+  "SeekAckMatchesItsSeek",
+  "StopPreventsLateInstall",
+  "NoStaleResultCommits",
+  "SingleFlightLoad",
+  "HeldSeekBelongsToItsLoad",
+  "LatchImpliesSeekable",
+  "TimelineMappingIsTotal",
+  "MappingRoundtrips",
+]
+
+# There are none. Unlike android_action_matrix.fm.toml, this model has no
+# entry expected to produce a counterexample: the two the .qnt expected are
+# both fixed and have been promoted into `invariants` above. An empty list is
+# the honest value; a defect list padded to look thorough is worse than none.
+defect_invariants = []
+
+# Each expected to be REFUTED. The refutation is the reachability proof.
+witnesses = [
+  "WLoadingReached",
+  "WPlayingReached",
+  "WPausedReached",
+  "WFailedReached",
+  "WIdleAfterUseReached",
+  "WHeldSeekApplied",
+  "WHeldSeekDropped",
+  "WStaleResultDropped",
+  "WPositionSuppressed",
+  "WSameRequestIgnored",
+  "WEmptyLoadBecameFailure",
+  "WTwoLiveSeeks",
+  "WLoadOutlivesAStop",
+  "WStaleResultArrives",
+]
+
+[negation_tests]
+# switch -> the invariant that must be refuted when the switch is FALSE.
+# Executed by formal/scripts/check-playback-session-tlc.sh negations.
+EmptyLoadGuard = "LoadedHasATimeline"
+SeekTokenGuard = "SeekAckMatchesItsSeek"
+GenerationGuard = "NoStaleResultCommits"
+"StopBumpsGeneration+LoadPhaseGuard" = "StopPreventsLateInstall"
+
+[bounds]
+max_generation = 3
+max_seek_token = 2
+timelines = 4
+probe_positions = 6
+playlists = 2
+
+[assumptions]
+abstraction = "ordering and staleness only; nothing is claimed about audio, decoding, buffering or wall-clock timing"
+generations = "three express issue -> supersede -> stop, the longest ordering the stale-drop class needs: a generation and two successors"
+seek_tokens = "two is the smallest number that can express an acknowledgement for a superseded seek arriving while a newer seek is still outstanding, which is the shape DEFECT 2 is about"
+timelines = "empty, one entry, two entries, and two entries with a LEADING ZERO-LENGTH entry. The last is what makes the tie-resolves-to-the-later-index rule at playback_timeline.dart:108-109 checked rather than assumed"
+probe_positions = "0..5, where 5 is past the largest representable total (3), so the clamp in locate is exercised rather than assumed"
+playlists = "describesSamePlaylistAs is projected onto equality of an id: one to re-request (the no-op branch) and one to supersede with"
+ghost_projection = "the nine monotone ghosts are projected out of VIEW for the safety run; the witness runs use no VIEW, because a ghost projected out of the dedup key can hide the very state a witness is trying to reach"
+deadlock = "not checked. Running out of generations is a modelling bound, not an app state, so a deadlock report here would name the bound"
+effects = "PlaybackTransition.effects are not modelled as objects. Their consequences are: a SeekEffect becomes an entry in `acks`, a LoadPlaylistEffect an entry in `loads`"
+
+[toolchain]
+java = "21"
+tla2tools = "1.8.0"
+
+[verification]
+backend = "tlc"
+tool = "tla2tools.jar"
+tool_pin = "formal/scripts/tla2tools.lock"
+compiler = "none -- formal/tlc/playback_session.tla is hand-written"
+runner = "formal/scripts/check-playback-session-tlc.sh"
+mode = "exhaustive"
+view = "Core"
+status = "executed-2026-08-23"
+
+[verification.executed]
+safety = "60,959 states generated, 5,079 distinct, complete state graph depth 14, no error found. All 13 conjuncts of PlaybackSessionSafety held."
+witnesses = "14/14 refuted, counterexamples of 2-5 states. Every situation the invariants talk about is reachable."
+negation_tests = "4/4 -- each guard, when mechanically removed, refutes the invariant it protects, at depths 3-6."
+mutation_matrix = """
+Every switch was also run alone against the whole safety conjunction:
+
+  GenerationGuard      off ->  VIOLATED
+  EmptyLoadGuard       off ->  VIOLATED
+  SeekTokenGuard       off ->  VIOLATED
+  StopBumpsGeneration  off ->  held
+  LoadPhaseGuard       off ->  held
+  both of the last two off ->  VIOLATED
+
+FINDING: the generation bump in `stop` (policy:462) and the `phase != loading`
+half of the load guards (policy:284, :339) are individually removable without
+refuting any modelled property. Only together do they matter. That is defence
+in depth and it is deliberate, but it means a future refactor can delete either
+one, see every check stay green, and be right -- and deleting the second is the
+bug. Neither should be touched without the other.
+"""
+counterexample_defect_2 = """
+The refutation of SeekAckMatchesItsSeek with SeekTokenGuard off is exactly the
+scrubber drag the Dart comment at policy:398-401 describes:
+
+  RequestNew(1); LoadSucceededNoSeek(1, single-entry timeline);
+  SeekOnLoaded(0)  -> acks = {(g1,t1)}, pend = 0, stok = 1
+  SeekOnLoaded(0)  -> acks = {(g1,t1),(g1,t2)}, stok = 2
+  SeekApplied(g1,t1) -> pend cleared while (g1,t2) is still outstanding
+
+With the guard on, that ack does not match and is dropped instead.
+"""
+
+[cross_check]
+# What this does NOT establish.
+model_vs_dart = "none. TLC checks the TLA+ module. The module was written from the Dart by hand, so a transcription error is possible and would not be caught here. The Dart-level evidence is test/playback_session_policy_test.dart and test/playback_timeline_test.dart."
+reference_model = "formal/playback_reference_model.py + check_playback_reference.py is a THIRD model of this machine and it is executed. It is concrete where this one is abstract -- microsecond durations, real timeline arithmetic, ClippingAudioSource bounds -- and randomised where this one is exhaustive. Neither subsumes the other; agreement covers their intersection. The two history properties this module proves exhaustively (SeekAckMatchesItsSeek, NoStaleResultCommits) were added to its invariant list and mutation-tested there: removing the seek-token check refutes the first from a 3-step sequence, removing the generation check in load_succeeded refutes the second."
+quint_sibling = "formal/playback_session.qnt covers the same machine and remains unexecuted. Agreement between it and this module has NOT been established, because one of them has never been run. Where they disagree -- the two defects, and the raw-vs-resolved pendingSeek asymmetry -- this module follows the Dart."
+next = "run `quint verify formal/playback_session.qnt` in an environment with npm, then reconcile. Disagreement is a question, not a failure."
+
+[adapters.dart]
+strategy = "none-yet"
+status = "the Dart tests were written independently and are not driven from this model"
+targets = [
+  "test/playback_session_policy_test.dart",
+  "test/playback_timeline_test.dart",
+]
+remaining_claims = [
+  "generate-a-trace-corpus-from-this-model-and-replay-it-against-PlaybackSessionPolicy",
+  "execute-the-quint-sibling-and-reconcile",
+]

@@ -1,0 +1,179 @@
+{
+  "claim": "shortest trace refuting each defect invariant. Each is an acceptance test: when the fix lands the trace stops refuting and the invariant is promoted into SAFETY_INVARIANTS.",
+  "counterexamples": {
+    "authorisation_loss_stops_capture": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "DEVICE_REVOKED_REMOTE"
+    ],
+    "capture_death_is_observed": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "FGS_TIMEOUT"
+    ],
+    "capture_needs_a_checked_permission": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START"
+    ],
+    "enumeration_always_recovers": [
+      "PROCESS_DEATH",
+      "JOURNAL_CORRUPT",
+      "APP_RELAUNCH"
+    ],
+    "playback_has_audio_to_play": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "RETENTION_START",
+      "PLAY_WINDOW",
+      "RETENTION_DELETE_LOCAL"
+    ],
+    "resume_latch_has_an_owner": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "PERM_GRANT_MIC",
+      "CAPTURE_START",
+      "PERM_REVOKE_MIC_WHILE_RUNNING",
+      "CAPTURE_START"
+    ],
+    "retention_never_clobbers_an_upload": [
+      "ORPHAN_FILE_PLANTED",
+      "UPLOAD_DRAIN",
+      "UPLOAD_COMMIT",
+      "RETENTION_START",
+      "RETENTION_DELETE_LOCAL",
+      "RETENTION_COMMIT"
+    ],
+    "upload_aborts_when_the_gate_closes": [
+      "ORPHAN_FILE_PLANTED",
+      "UPLOAD_DRAIN",
+      "NET_OFFLINE"
+    ],
+    "watchdog_makes_progress": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "PERM_GRANT_MIC",
+      "CAPTURE_START",
+      "PERM_REVOKE_MIC_WHILE_RUNNING",
+      "AUTO_RESUME"
+    ]
+  },
+  "model": "sonus-android-action-matrix-v1",
+  "schema_version": 1,
+  "witnesses": {
+    "auto_resume_succeeded_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "CAPTURE_STREAM_ERROR",
+      "AUTO_RESUME"
+    ],
+    "drain_attempt_while_blocked_reached": [
+      "NET_OFFLINE",
+      "ORPHAN_FILE_PLANTED"
+    ],
+    "interrupted_recording_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "AUDIO_INTERRUPT_BEGIN"
+    ],
+    "mfa_check_failed_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_CHECK_FAILS"
+    ],
+    "mfa_enrollment_required_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_ENROLLMENT_REQUIRED"
+    ],
+    "mfa_raised_mid_session_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "MFA_APPEARS_MID_SESSION"
+    ],
+    "offline_with_pending_uploads_reached": [
+      "NET_OFFLINE",
+      "ORPHAN_FILE_PLANTED"
+    ],
+    "playback_loading_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "PLAY_WINDOW"
+    ],
+    "playback_outlived_its_audio_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "RETENTION_START",
+      "PLAY_WINDOW",
+      "RETENTION_DELETE_LOCAL"
+    ],
+    "playback_paused_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "PLAY_WINDOW",
+      "PLAYBACK_LOAD_LANDS",
+      "PLAYBACK_PAUSE"
+    ],
+    "recording_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START"
+    ],
+    "relaunch_after_kill_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START"
+    ],
+    "revoked_device_reached": [
+      "AUTH_SUBMIT_OTP",
+      "DEVICE_REVOKED_REMOTE"
+    ],
+    "seek_while_loading_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "PLAY_WINDOW",
+      "PLAYBACK_SEEK"
+    ],
+    "start_attempt_while_unauthorised_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "TOKEN_EXPIRE",
+      "ONBOARDING_FINISH"
+    ],
+    "stop_while_latched_reached": [
+      "AUTH_SUBMIT_OTP",
+      "MFA_VERIFY",
+      "ONBOARDING_FINISH",
+      "CAPTURE_START",
+      "WATCHDOG_TICK",
+      "WATCHDOG_TICK"
+    ],
+    "upload_and_retention_overlap_reached": [
+      "ORPHAN_FILE_PLANTED",
+      "UPLOAD_DRAIN",
+      "RETENTION_START"
+    ]
+  }
+}

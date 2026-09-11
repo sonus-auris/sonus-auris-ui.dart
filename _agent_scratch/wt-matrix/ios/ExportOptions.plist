@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- TEMPLATE for `flutter build ipa` / `xcodebuild -exportArchive`.
+     Do not pass this file to xcodebuild directly for a release: it deliberately
+     carries no teamID and no provisioningProfiles, because both are
+     account-specific and must never be committed.
+
+     scripts/release/ios-build-ipa.sh renders the effective copy to
+     build/ios/ExportOptions.generated.plist, injecting:
+       * teamID               <- $DEVELOPMENT_TEAM (required)
+       * signingStyle=manual  + provisioningProfiles = { $IOS_BUNDLE_ID: <profile
+                                name> } and signingCertificate, whenever a
+                                profile name is resolvable. This is what makes a
+                                headless export deterministic: automatic signing
+                                asks the developer portal for a profile, which a
+                                CI runner cannot do without -allowProvisioningUpdates
+                                and an interactive-capable session.
+     The profile name is read from the installed .mobileprovision
+     ($SIGNING_PROFILE_PATH, which .github/workflows/ios-build.yml exports) or
+     overridden with $IOS_PROVISIONING_PROFILE_NAME.
+
+     With no profile name available the render falls back to the automatic
+     signingStyle below, which is the right default for a developer on their own
+     Mac with an Xcode-managed team.
+
+     Xcode 16 renamed the App Store method to "app-store-connect"; if your build
+     errors on the method value, change "app-store-connect" to "app-store". -->
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>app-store-connect</string>
+
+    <key>destination</key>
+    <string>export</string>
+
+
+    <!-- Fallback only; the release render replaces this with "manual". -->
+    <key>signingStyle</key>
+    <string>automatic</string>
+
+    <!-- Upload dSYMs so App Store Connect can symbolicate crashes. -->
+    <key>uploadSymbols</key>
+    <true/>
+    <key>stripSwiftSymbols</key>
+    <true/>
+
+    <!-- We manage App Store metadata via fastlane deliver, not the export. -->
+    <key>generateAppStoreInformation</key>
+    <false/>
+</dict>
+</plist>
