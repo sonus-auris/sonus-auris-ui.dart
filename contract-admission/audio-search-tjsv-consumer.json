@@ -1,0 +1,47 @@
+{
+  "schema": "sonus.audio-search.tjsv-consumer/v1",
+  "linearIssue": "DEN-846",
+  "repository": "sonus-auris/sonus-auris-flutter",
+  "repositoryRole": "dart-device-indexer",
+  "validator": {
+    "repository": "ORESoftware/typespec-json-schema-validator",
+    "commit": "2281843126ab644607b11cf8281d84f382d68dfc"
+  },
+  "authority": {
+    "repository": "sonus-auris/sonus-auris-interfaces",
+    "commit": "226da172e6709d7c12d570aaf50d867120550d50",
+    "admissionManifest": "contract-admission/audio-search-tjsv.json",
+    "consumeCompleteAuthorityInventory": true,
+    "precedence": "none",
+    "allowFallbackAuthority": false
+  },
+  "consumerBoundary": {
+    "sources": [
+      "lib/src/services/acoustic/audio_search_artifact_batch.dart",
+      "lib/src/services/acoustic/audio_search_indexer.dart"
+    ],
+    "tests": [
+      "test/audio_search_artifact_batch_test.dart",
+      "test/audio_search_artifact_batch_immutability_test.dart",
+      "test/audio_search_artifact_batch_security_test.dart",
+      "test/audio_search_indexer_test.dart",
+      "test/fourier_parameter_parity_test.dart"
+    ],
+    "requirements": [
+      "build-complete-artifact-batches",
+      "reject-owner-credential-and-plaintext-smuggling",
+      "preserve-generation-and-recording-local-revision",
+      "emit-bounded-deterministic-landmarks",
+      "deep-freeze-semantic-idempotency-inputs",
+      "keep-local-only-derived-and-raw-upload-modes-distinct"
+    ]
+  },
+  "promotion": {
+    "requireExactAuthorityCommit": true,
+    "requirePassedTjsvReceipt": true,
+    "requirePassedConsumerVerification": true,
+    "requireDartFormatAnalyzeAndTests": true,
+    "allowSchemaFallback": false,
+    "allowCloudUploadWithoutAdmission": false
+  }
+}

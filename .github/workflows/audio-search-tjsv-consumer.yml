@@ -1,0 +1,201 @@
+name: audio-search TJSV Flutter consumer
+
+on:
+  pull_request:
+    paths:
+      - 'contract-admission/audio-search-tjsv-consumer.json'
+      - 'lib/src/services/acoustic/audio_search*.dart'
+      - 'test/audio_search*.dart'
+      - 'test/fourier_parameter_parity_test.dart'
+      - '.github/workflows/audio-search-tjsv-consumer.yml'
+  push:
+    branches:
+      - main
+      - feature/DEN-846-on-device-audio-indexing
+    paths:
+      - 'contract-admission/audio-search-tjsv-consumer.json'
+      - 'lib/src/services/acoustic/audio_search*.dart'
+      - 'test/audio_search*.dart'
+      - 'test/fourier_parameter_parity_test.dart'
+      - '.github/workflows/audio-search-tjsv-consumer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audio-search-tjsv-flutter-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_EXACT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  contract-and-device-indexer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact Flutter consumer revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.FLUTTER_EXACT_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact Flutter source and clean checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${FLUTTER_EXACT_SHA}"
+          test "$(git status --porcelain)" = ""
+
+      - name: Set up Node.js for TJSV
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+
+      - name: Load immutable consumer coordinates
+        id: contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE' >> "${GITHUB_OUTPUT}"
+          import assert from 'node:assert/strict';
+          import { access, readFile } from 'node:fs/promises';
+          const manifest = JSON.parse(await readFile(
+            'contract-admission/audio-search-tjsv-consumer.json',
+            'utf8',
+          ));
+          assert.equal(manifest.schema, 'sonus.audio-search.tjsv-consumer/v1');
+          assert.equal(manifest.repository, 'sonus-auris/sonus-auris-flutter');
+          assert.equal(manifest.repositoryRole, 'dart-device-indexer');
+          assert.equal(
+            manifest.validator.commit,
+            '2281843126ab644607b11cf8281d84f382d68dfc',
+          );
+          assert.equal(manifest.authority.consumeCompleteAuthorityInventory, true);
+          assert.equal(manifest.authority.precedence, 'none');
+          assert.equal(manifest.authority.allowFallbackAuthority, false);
+          for (const path of [
+            ...manifest.consumerBoundary.sources,
+            ...manifest.consumerBoundary.tests,
+          ]) await access(path);
+          assert.doesNotMatch(
+            JSON.stringify(manifest),
+            /ghp_|lin_api_|bearer|access[_-]?key|secret[_-]?key|service[_-]?role/i,
+          );
+          console.log(`authority_commit=${manifest.authority.commit}`);
+          NODE
+
+      - name: Require the approved private-source read credential
+        shell: bash
+        env:
+          TEST_FLEET_READ_TOKEN: ${{ secrets.TEST_FLEET_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TEST_FLEET_READ_TOKEN}" ]]; then
+            echo '::error::TEST_FLEET_READ_TOKEN is required for immutable private interface checkout.'
+            exit 1
+          fi
+
+      - name: Check out the exact Sonus interface authority
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sonus-auris/sonus-auris-interfaces
+          ref: ${{ steps.contract.outputs.authority_commit }}
+          path: tmp/sonus-interfaces
+          token: ${{ secrets.TEST_FLEET_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Load and verify the complete authority inventory
+        id: authority
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C tmp/sonus-interfaces rev-parse HEAD)" = "${{ steps.contract.outputs.authority_commit }}"
+          node --input-type=module <<'NODE' >> "${GITHUB_OUTPUT}"
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          const authority = JSON.parse(await readFile(
+            'tmp/sonus-interfaces/contract-admission/audio-search-tjsv.json',
+            'utf8',
+          ));
+          assert.equal(authority.expectedDeclarations.length, 40);
+          assert.equal(new Set(authority.expectedDeclarations).size, 40);
+          assert.equal(
+            authority.validator.commit,
+            '2281843126ab644607b11cf8281d84f382d68dfc',
+          );
+          console.log(`expected_declarations=${JSON.stringify(authority.expectedDeclarations)}`);
+          NODE
+
+      - name: Compare the independently authored authority lanes
+        uses: ORESoftware/typespec-json-schema-validator@2281843126ab644607b11cf8281d84f382d68dfc
+        with:
+          typespec: tmp/sonus-interfaces/protocol/audio-search-v1/main.tsp
+          schema: tmp/sonus-interfaces/protocol/audio-search-v1/audio-search.schema.json
+          mapping: tmp/sonus-interfaces/protocol/audio-search-v1/tjsv.mapping.json
+          instances: tmp/sonus-interfaces/protocol/audio-search-v1/instances
+          report: tmp/tjsv-audio-search/report.json
+          sarif: tmp/tjsv-audio-search/report.sarif
+          contract_ir: tmp/tjsv-audio-search/contract-ir.json
+          output_dir: tmp/tjsv-audio-search/generated
+          max_probes: '128'
+          int64_strategy: number
+          seal_object_schemas: 'true'
+          polymorphic_models_strategy: oneOf
+
+      - name: Verify complete current-input Contract IR admission
+        uses: ORESoftware/typespec-json-schema-validator/actions/test-consumer-admission@2281843126ab644607b11cf8281d84f382d68dfc
+        with:
+          contract_ir: tmp/tjsv-audio-search/contract-ir.json
+          report: tmp/tjsv-audio-search/report.json
+          typespec: tmp/sonus-interfaces/protocol/audio-search-v1/main.tsp
+          schema: tmp/sonus-interfaces/protocol/audio-search-v1/audio-search.schema.json
+          generated_schema: tmp/tjsv-audio-search/generated/typespec.generated.schema.json
+          expected_declarations: ${{ steps.authority.outputs.expected_declarations }}
+          verification: tmp/tjsv-audio-search/flutter-consumer-verification.json
+
+      - name: Set up the pinned Flutter toolchain
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: 3.44.3
+          cache: true
+
+      - name: Prove the device indexer respects the admitted boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get
+          dart format --output=none --set-exit-if-changed \
+            lib/src/services/acoustic/audio_search_artifact_batch.dart \
+            lib/src/services/acoustic/audio_search_indexer.dart \
+            test/audio_search_artifact_batch_test.dart \
+            test/audio_search_artifact_batch_immutability_test.dart \
+            test/audio_search_artifact_batch_security_test.dart \
+            test/audio_search_indexer_test.dart \
+            test/fourier_parameter_parity_test.dart
+          flutter analyze --no-fatal-infos \
+            lib/src/services/acoustic/audio_search_artifact_batch.dart \
+            lib/src/services/acoustic/audio_search_indexer.dart \
+            test/audio_search_artifact_batch_test.dart \
+            test/audio_search_artifact_batch_immutability_test.dart \
+            test/audio_search_artifact_batch_security_test.dart \
+            test/audio_search_indexer_test.dart \
+            test/fourier_parameter_parity_test.dart
+          flutter test \
+            test/audio_search_artifact_batch_test.dart \
+            test/audio_search_artifact_batch_immutability_test.dart \
+            test/audio_search_artifact_batch_security_test.dart \
+            test/audio_search_indexer_test.dart \
+            test/fourier_parameter_parity_test.dart
+
+      - name: Retain TJSV Flutter consumer evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: audio-search-tjsv-flutter-${{ env.FLUTTER_EXACT_SHA }}-${{ github.run_attempt }}
+          path: tmp/tjsv-audio-search/
+          if-no-files-found: error
+          retention-days: 30
