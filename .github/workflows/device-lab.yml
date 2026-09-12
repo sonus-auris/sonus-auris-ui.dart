@@ -72,6 +72,8 @@ jobs:
           grep -Fq 'permissions_mutated=false' "$android"
           grep -Fq 'log_buffer_cleared=false' "$android"
           grep -Fq 'package_state_preserved=' "$android"
+          # This asserts the literal script text.
+          # shellcheck disable=SC2016
           grep -Fq '$(basename "$APK")' "$android"
           grep -Fq 'app_data_cleared=false' "$ios_device"
           grep -Fq 'launch_cycles_completed=' "$ios_device"
@@ -84,6 +86,8 @@ jobs:
           grep -Fq 'existing_app_files_enumerated=false' "$ios_simulator"
           grep -Fq 'process_scoped_logs=true' "$ios_simulator"
           grep -Fq 'evidence-policy.py' "$orchestrator"
+          # This asserts the literal script text.
+          # shellcheck disable=SC2016
           if grep -Fq 'shasum -a 256 "$APK" >' "$android"; then
             echo 'APK checksum evidence may not embed the operator checkout path.' >&2
             exit 1
@@ -95,6 +99,8 @@ jobs:
           script=scripts/device-lab/flutter-macos-smoke.sh
           source=lib/src/platform/desktop_autostart.dart
           grep -Fq -- '--dart-define=SONUS_DEVICE_LAB_NO_SIDE_EFFECTS=true' "$script"
+          # This asserts the literal script text.
+          # shellcheck disable=SC2016
           grep -Fq 'RUNTIME_BUNDLE_ID="${PRODUCTION_BUNDLE_ID}.deviceLab"' "$script"
           grep -Fq 'login_item_mutation_suppressed=true' "$script"
           grep -Fq 'recording_automated=false' "$script"

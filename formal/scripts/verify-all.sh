@@ -127,7 +127,7 @@ guard() {
 # --------------------------------------------------------------------------
 # Manifest plan. One line per Quint model.
 # --------------------------------------------------------------------------
-plan_file="$artifacts_dir/verify-all-plan.tsv"
+plan_file="$artifacts_dir/verify-all-plan.psv"
 
 emit_plan() {
   python3 - "$repo_root" <<'PY'
@@ -162,7 +162,7 @@ for manifest in sorted((repo_root / "formal").glob("*.toml")):
 
     simulation = data.get("simulation") or {}
     rows.append(
-        "\t".join(
+        "|".join(
             [
                 str(manifest.relative_to(repo_root)),
                 str(data.get("model", "")),
@@ -218,7 +218,7 @@ step_manifests() {
   local count
   count=$(wc -l <"$plan_file" | tr -d ' ')
   echo "$count Quint model(s), each declaring [verification.cross_check]"
-  cut -f2 "$plan_file" | sed 's/^/  /'
+  cut -d '|' -f2 "$plan_file" | sed 's/^/  /'
 }
 
 step_quint() {
@@ -232,7 +232,10 @@ step_quint() {
   local failures=0
 
   local manifest model spec tests main invariants defects witnesses samples sim_steps verify_steps temporal pinned
-  while IFS=$'\t' read -r manifest model spec tests main invariants defects witnesses samples sim_steps verify_steps temporal pinned; do
+  # A non-whitespace delimiter is intentional. Bash collapses adjacent tab
+  # delimiters under IFS rules, which used to shift every field after an empty
+  # `defect_invariants` or `temporal` column into the wrong variable.
+  while IFS='|' read -r manifest model spec tests main invariants defects witnesses samples sim_steps verify_steps temporal pinned; do
     local pkg
     pkg=$(quint_pkg "$pinned")
 
@@ -346,7 +349,7 @@ step_apalache() {
   local failures=0
 
   local manifest model spec tests main invariants defects witnesses samples sim_steps verify_steps temporal pinned
-  while IFS=$'\t' read -r manifest model spec tests main invariants defects witnesses samples sim_steps verify_steps temporal pinned; do
+  while IFS='|' read -r manifest model spec tests main invariants defects witnesses samples sim_steps verify_steps temporal pinned; do
     local pkg
     pkg=$(quint_pkg "$pinned")
 
@@ -516,8 +519,8 @@ run_list() {
   mkdir -p "$artifacts_dir"
   emit_plan >"$plan_file"
   printf '%-36s %-40s %s\n' MODEL SPEC MAIN
-  cut -f2,3,5 "$plan_file" |
-    while IFS=$'\t' read -r model spec main; do
+  cut -d '|' -f2,3,5 "$plan_file" |
+    while IFS='|' read -r model spec main; do
       printf '%-36s %-40s %s\n' "$model" "$spec" "$main"
     done
   echo
