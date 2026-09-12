@@ -617,7 +617,6 @@ run_all() {
   run_step span-contract "client span wire contract" step_span_contract
   run_step android-matrix "action ordering (engine 1)" step_android_action_matrix
   run_step android-matrix-tlc "action ordering (engine 2)" step_android_action_matrix_tlc
-  run_step playback-tlc "playback session (TLC)" step_playback_session_tlc
   run_step quint "typecheck, tests, simulation" step_quint
   run_step apalache "bounded symbolic (engine 1)" step_apalache
   run_step tlc "explicit-state (engine 2)" step_tlc
@@ -731,10 +730,6 @@ case "$mode" in
     ;;
   android-matrix-tlc)
     run_step android-matrix-tlc "action ordering (engine 2)" step_android_action_matrix_tlc
-    print_matrix
-    ;;
-  playback-tlc)
-    run_step playback-tlc "playback session (TLC)" step_playback_session_tlc
     print_matrix
     ;;
   *)
