@@ -45,13 +45,18 @@ bool _appIsForeground() {
 
 /// Drives start/stop reconciliation from a [RecordingSchedule].
 ///
-/// Two tiers of enforcement:
-///  1. An in-app [Timer] reaches the next transition. Stop transitions always
+/// Three independent gates are enforced:
+///  1. The immutable schedule must carry current app-level authorization for its
+///     exact windows, timezone policy, and disclosure version.
+///  2. An in-app [Timer] reaches the next transition. Stop transitions always
 ///     reconcile. Start transitions reconcile automatically only while the app
 ///     is foregrounded; a background start is deferred to a user-visible local
 ///     notification and subsequent foreground resume.
-///  2. OS-level events registered through [SchedulePlatform] persist the desired
+///  3. OS-level events registered through [SchedulePlatform] persist the desired
 ///     barrier state and display reminders without starting microphone capture.
+///
+/// Schedule authorization never requests or substitutes for the operating
+/// system's microphone permission.
 class RecordingScheduler {
   RecordingScheduler({
     DiagnosticLog? diagnostics,
@@ -87,11 +92,14 @@ class RecordingScheduler {
   int _revision = 0;
   bool _disposed = false;
 
-  /// Whether recording should be active right now per the (last synced) schedule.
-  bool isActiveNow(RecordingSchedule schedule) => schedule.isActiveAt(_now());
+  /// Whether recording should be active right now per the last authorized
+  /// schedule. A stale or tampered authorization always returns false.
+  bool isActiveNow(RecordingSchedule schedule) =>
+      schedule.hasCurrentAuthorization && schedule.isActiveAt(_now());
 
   /// Re-evaluate [schedule]: (re)register OS events and (re)arm the in-app timer.
-  /// Cancels everything when the schedule is disabled.
+  /// Cancels everything when disabled or when approval no longer matches the
+  /// exact schedule definition.
   Future<void> sync(RecordingSchedule schedule) async {
     if (_disposed) {
       return;
@@ -105,10 +113,19 @@ class RecordingScheduler {
       await _enqueuePlatformMutation(revision, _platform.cancelAll);
       return;
     }
+    if (!schedule.hasCurrentAuthorization) {
+      _diagnostics?.add(
+        'Recording schedule changed or disclosure expired; clearing OS events '
+        'until the user saves and approves the current definition.',
+      );
+      await _enqueuePlatformMutation(revision, _platform.cancelAll);
+      return;
+    }
     final from = _now();
     final transitions = schedule.upcomingTransitions(from);
     _diagnostics?.add(
-      'Recording schedule sync: ${transitions.length} upcoming transition(s).',
+      'Recording schedule sync: ${transitions.length} upcoming transition(s), '
+      'authorization revision ${schedule.authorizationRevision}.',
     );
     // The precise in-app timer must not wait on plugin readiness. Revision
     // checks below make this safe: a newer sync cancels this timer immediately,
@@ -131,12 +148,14 @@ class RecordingScheduler {
       return;
     }
     final schedule = _schedule;
-    if (schedule == null || !schedule.enabled) {
+    if (schedule == null ||
+        !schedule.enabled ||
+        !schedule.hasCurrentAuthorization) {
       return;
     }
     final shouldRecord = schedule.isActiveAt(_now());
     _diagnostics?.add(
-      'App resumed; reconciling schedule to '
+      'App resumed; reconciling authorized schedule to '
       '${shouldRecord ? "recording" : "idle"}.',
     );
     onTransition?.call(shouldRecord);
@@ -172,7 +191,9 @@ class RecordingScheduler {
     // otherwise an orphaned timer would fire a duplicate transition.
     _timer?.cancel();
     _timer = null;
-    if (_disposed || revision != _revision) {
+    if (_disposed ||
+        revision != _revision ||
+        !schedule.hasCurrentAuthorization) {
       return;
     }
     final next = schedule.nextTransitionAfter(from);
@@ -187,6 +208,16 @@ class RecordingScheduler {
       if (_disposed || revision != _revision) {
         return;
       }
+      final current = _schedule;
+      if (current == null ||
+          !current.enabled ||
+          !current.hasCurrentAuthorization) {
+        _diagnostics?.add(
+          'Schedule transition ignored because authorization is no longer '
+          'current.',
+        );
+        return;
+      }
       final action = next.startsRecording ? 'start' : 'stop';
       if (next.startsRecording && !_canStartFromTimer()) {
         _diagnostics?.add(
@@ -197,11 +228,9 @@ class RecordingScheduler {
         _diagnostics?.add('Schedule timer fired: $action recording.');
         onTransition?.call(next.startsRecording);
       }
-      // Re-arm against the now-current schedule for the following barrier.
-      final current = _schedule;
-      if (current != null && current.enabled) {
-        unawaited(sync(current));
-      }
+      // Re-arm against the now-current authorized schedule for the following
+      // barrier.
+      unawaited(sync(current));
     });
   }
 

@@ -1,0 +1,107 @@
+name: iOS simulator permission and lifecycle tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-permissions-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  schedule-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: 3.44.2
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Verify schedule authorization and no-reprompt contracts
+        run: >-
+          flutter test
+          test/recording_schedule_authorization_test.dart
+          test/recording_scheduler_authorization_test.dart
+          test/schedule_permission_contract_test.dart
+          test/recording_schedule_test.dart
+          test/recording_scheduler_test.dart
+          test/recording_schedule_platform_test.dart
+
+  simulator-permission-lifecycle:
+    needs: schedule-contracts
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: iphone-13
+            device-type: com.apple.CoreSimulator.SimDeviceType.iPhone-13
+          - label: iphone-14
+            device-type: com.apple.CoreSimulator.SimDeviceType.iPhone-14
+          - label: iphone-15
+            device-type: com.apple.CoreSimulator.SimDeviceType.iPhone-15
+          - label: iphone-16
+            device-type: com.apple.CoreSimulator.SimDeviceType.iPhone-16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: 3.44.2
+          cache: true
+
+      - name: Toolchain evidence
+        run: |
+          flutter --version
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes
+
+      - run: flutter pub get
+
+      - name: Resolve CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Build unsigned Simulator app
+        run: >-
+          flutter build ios --debug --simulator
+          --dart-define=SONUS_BACKEND_BASE_URL=https://ci.invalid
+          --dart-define=SONUS_SUPABASE_URL=https://ci.supabase.co
+          --dart-define=SONUS_SUPABASE_ANON_KEY=sb_publishable_ci_simulator
+
+      - name: Exercise one-time microphone grant across lifecycle changes
+        env:
+          IOS_SIM_EVIDENCE_DIR: ${{ github.workspace }}/ios-simulator-evidence-${{ matrix.label }}
+          SONUS_IOS_BUNDLE_ID: com.ores.audioDashcam
+        run: >-
+          bash scripts/emulator/ios-permission-smoke.sh
+          build/ios/iphonesimulator/Runner.app
+          ${{ matrix.device-type }}
+
+      - name: Upload simulator evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ios-simulator-permission-${{ matrix.label }}
+          path: ios-simulator-evidence-${{ matrix.label }}/**
+          if-no-files-found: error
+          retention-days: 14

@@ -7,6 +7,75 @@ const int kMinutesPerDay = 24 * 60;
 /// The smallest length a window can have and the grid the editor snaps to.
 const int kScheduleSnapMinutes = 15;
 
+/// Version of the explicit scheduled-capture disclosure.
+///
+/// Bump this whenever the meaning of a schedule changes materially. A stored
+/// authorization with an older version will no longer match and the scheduler
+/// will remain disarmed until the user saves/approves the schedule again.
+const String kRecordingScheduleDisclosureVersion = 'scheduled-capture-v1';
+
+/// Default policy for schedules that follow the device's local wall clock.
+///
+/// Callers that offer a fixed IANA timezone (for example `America/New_York`)
+/// should persist that identifier here and pass wall-clock values in that zone
+/// to [RecordingSchedule.isActiveAt] and transition methods.
+const String kDeviceLocalScheduleTimeZone = 'device-local';
+
+/// Durable evidence that the user approved one exact schedule definition.
+///
+/// [scheduleFingerprint] is a deterministic canonical binding, not a
+/// cryptographic signature. It prevents stale approval metadata from silently
+/// authorizing changed days, windows, enablement, timezone, or disclosure text.
+class RecordingScheduleAuthorization {
+  const RecordingScheduleAuthorization({
+    required this.revision,
+    required this.scheduleFingerprint,
+    required this.authorizedAtUtc,
+    required this.timeZoneId,
+    required this.disclosureVersion,
+  });
+
+  final int revision;
+  final String scheduleFingerprint;
+  final DateTime authorizedAtUtc;
+  final String timeZoneId;
+  final String disclosureVersion;
+
+  bool matches({
+    required String scheduleFingerprint,
+    required String timeZoneId,
+  }) =>
+      revision > 0 &&
+      this.scheduleFingerprint == scheduleFingerprint &&
+      this.timeZoneId == timeZoneId &&
+      disclosureVersion == kRecordingScheduleDisclosureVersion;
+
+  Map<String, dynamic> toJson() => {
+    'revision': revision,
+    'scheduleFingerprint': scheduleFingerprint,
+    'authorizedAtUtc': authorizedAtUtc.toUtc().toIso8601String(),
+    'timeZoneId': timeZoneId,
+    'disclosureVersion': disclosureVersion,
+  };
+
+  factory RecordingScheduleAuthorization.fromJson(
+    Map<String, dynamic> json,
+  ) =>
+      RecordingScheduleAuthorization(
+        revision: _asInt(json['revision'], 0),
+        scheduleFingerprint: json['scheduleFingerprint'] as String? ?? '',
+        authorizedAtUtc:
+            DateTime.tryParse(json['authorizedAtUtc'] as String? ?? '')
+                ?.toUtc() ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        timeZoneId:
+            (json['timeZoneId'] as String?)?.trim().isNotEmpty == true
+                ? (json['timeZoneId'] as String).trim()
+                : kDeviceLocalScheduleTimeZone,
+        disclosureVersion: json['disclosureVersion'] as String? ?? '',
+      );
+}
+
 /// A single recording window inside one day, expressed in local minutes from
 /// midnight. `[startMinute, endMinute)` — start inclusive, end exclusive. Both
 /// are clamped to `0..kMinutesPerDay`.
@@ -159,15 +228,66 @@ class ScheduleTransition {
 
 /// A weekly recording schedule. [days] always has length 7; index 0 = Monday
 /// through index 6 = Sunday, matching `DateTime.weekday` (1..7) minus one.
+///
+/// Creating a schedule is treated as explicit approval of that exact immutable
+/// definition. Editing via [copyWith] or [withDay] carries the old authorization
+/// forward, making it stale until [approve] (or the normal save path's
+/// [normalize]) is called. The operating-system microphone grant is deliberately
+/// separate and is never requested by this model.
 class RecordingSchedule {
-  RecordingSchedule({required this.enabled, required List<DaySchedule> days})
-    : assert(days.length == 7),
-      days = List.unmodifiable(days);
+  RecordingSchedule({
+    required this.enabled,
+    required List<DaySchedule> days,
+    String timeZoneId = kDeviceLocalScheduleTimeZone,
+    RecordingScheduleAuthorization? authorization,
+    bool authorize = true,
+    int initialAuthorizationRevision = 1,
+    DateTime? authorizedAtUtc,
+  }) : assert(days.length == 7),
+       days = List.unmodifiable(days),
+       timeZoneId = _normalizedTimeZoneId(timeZoneId),
+       authorization =
+           authorization ??
+           (authorize
+               ? RecordingScheduleAuthorization(
+                   revision: math.max(1, initialAuthorizationRevision),
+                   scheduleFingerprint: _scheduleFingerprint(
+                     enabled,
+                     days,
+                     _normalizedTimeZoneId(timeZoneId),
+                   ),
+                   authorizedAtUtc:
+                       (authorizedAtUtc ?? DateTime.now()).toUtc(),
+                   timeZoneId: _normalizedTimeZoneId(timeZoneId),
+                   disclosureVersion: kRecordingScheduleDisclosureVersion,
+                 )
+               : null);
 
   final bool enabled;
   final List<DaySchedule> days;
 
+  /// `device-local` or a caller-supplied IANA timezone identifier.
+  final String timeZoneId;
+
+  /// App-level schedule approval. This is not the OS microphone permission.
+  final RecordingScheduleAuthorization? authorization;
+
   bool get hasAnyWindows => days.any((day) => day.hasAnyWindow);
+
+  String get scheduleFingerprint =>
+      _scheduleFingerprint(enabled, days, timeZoneId);
+
+  /// Disabled schedules are harmless; enabled schedules require a binding that
+  /// matches the exact definition and current disclosure version.
+  bool get hasCurrentAuthorization =>
+      !enabled ||
+      (authorization?.matches(
+            scheduleFingerprint: scheduleFingerprint,
+            timeZoneId: timeZoneId,
+          ) ??
+          false);
+
+  int get authorizationRevision => authorization?.revision ?? 0;
 
   /// Monday-first day labels aligned with [days].
   static const List<String> dayLabels = [
@@ -200,7 +320,7 @@ class RecordingSchedule {
 
   DaySchedule dayFor(DateTime dateTime) => days[dayIndexFor(dateTime)];
 
-  /// Whether recording should be active at the local wall-clock [at].
+  /// Whether recording should be active at the supplied schedule wall clock.
   bool isActiveAt(DateTime at) {
     if (!enabled) {
       return false;
@@ -209,10 +329,9 @@ class RecordingSchedule {
     return dayFor(at).isActiveAtMinute(minute);
   }
 
-  /// The next transition strictly after [from] (local time), scanning forward up
-  /// to [horizonDays]. Returns null when the schedule is disabled or empty.
-  /// Correctly handles back-to-back windows across midnight (e.g. all-day today
-  /// and all-day tomorrow collapse to no transition at the boundary).
+  /// The next transition strictly after [from] (schedule-local wall clock),
+  /// scanning forward up to [horizonDays]. Returns null when disabled or empty.
+  /// Correctly handles back-to-back windows across midnight.
   ScheduleTransition? nextTransitionAfter(
     DateTime from, {
     int horizonDays = 8,
@@ -220,13 +339,11 @@ class RecordingSchedule {
     if (!enabled) {
       return null;
     }
-    // Every window edge across the horizon is a candidate transition instant.
     final candidates = <DateTime>[];
     for (var dayOffset = 0; dayOffset <= horizonDays; dayOffset++) {
-      // Build the day by calendar arithmetic (DateTime normalizes overflow), and
-      // each edge from wall-clock hour/minute rather than adding a Duration — so
-      // a DST transition inside the horizon doesn't drift the window an hour.
-      // endMinute == 1440 → hour 24 normalizes to the next day's midnight.
+      // Build the day by calendar arithmetic and each edge from wall-clock
+      // hour/minute rather than adding a Duration so DST does not drift a
+      // configured wall-clock boundary.
       final date = DateTime(from.year, from.month, from.day + dayOffset);
       for (final w in days[dayIndexFor(date)].effectiveWindows()) {
         candidates
@@ -255,10 +372,6 @@ class RecordingSchedule {
       if (!at.isAfter(from)) {
         continue;
       }
-      // A real transition is where the active-state actually flips. Comparing
-      // the minute before with the edge instant collapses abutting windows
-      // (incl. all-day spans across midnight), which share an instant but don't
-      // change the state.
       final before = isActiveAt(at.subtract(const Duration(minutes: 1)));
       final atState = isActiveAt(at);
       if (atState != before) {
@@ -268,8 +381,7 @@ class RecordingSchedule {
     return null;
   }
 
-  /// All transitions in `(from, from + horizonDays]`, in chronological order —
-  /// used to batch-register OS alarms/notifications.
+  /// All transitions in `(from, from + horizonDays]`, in chronological order.
   List<ScheduleTransition> upcomingTransitions(
     DateTime from, {
     int horizonDays = 8,
@@ -288,26 +400,67 @@ class RecordingSchedule {
     return transitions;
   }
 
-  RecordingSchedule copyWith({bool? enabled, List<DaySchedule>? days}) =>
+  /// Return a new immutable definition. A material change intentionally retains
+  /// the previous binding, which becomes stale because its fingerprint no longer
+  /// matches. Calling code must explicitly [approve] before scheduling capture.
+  RecordingSchedule copyWith({
+    bool? enabled,
+    List<DaySchedule>? days,
+    String? timeZoneId,
+  }) =>
       RecordingSchedule(
         enabled: enabled ?? this.enabled,
         days: days ?? this.days,
+        timeZoneId: timeZoneId ?? this.timeZoneId,
+        authorization: authorization,
+        authorize: false,
       );
 
-  /// Replaces a single day (by [index]) and returns a new schedule.
+  /// Replaces one day and invalidates approval when the resulting definition
+  /// differs from the approved one.
   RecordingSchedule withDay(int index, DaySchedule day) {
     final next = List<DaySchedule>.from(days);
     next[index] = day;
     return copyWith(days: next);
   }
 
-  /// Normalizes every day (merge/clamp) — call before persisting.
-  RecordingSchedule normalize() =>
-      copyWith(days: days.map((d) => d.normalize()).toList());
+  /// Explicitly approve this exact schedule definition without touching the
+  /// operating-system microphone permission.
+  RecordingSchedule approve({DateTime? atUtc}) => RecordingSchedule(
+    enabled: enabled,
+    days: days,
+    timeZoneId: timeZoneId,
+    authorization: RecordingScheduleAuthorization(
+      revision: math.max(1, authorizationRevision + 1),
+      scheduleFingerprint: scheduleFingerprint,
+      authorizedAtUtc: (atUtc ?? DateTime.now()).toUtc(),
+      timeZoneId: timeZoneId,
+      disclosureVersion: kRecordingScheduleDisclosureVersion,
+    ),
+    authorize: false,
+  );
+
+  /// Normalize all days before persistence. The settings save action is the
+  /// user's approval action, so changed definitions are re-bound exactly once;
+  /// unchanged definitions preserve their existing authorization timestamp.
+  RecordingSchedule normalize({
+    bool approveChanges = true,
+    DateTime? authorizedAtUtc,
+  }) {
+    final normalized = copyWith(
+      days: days.map((day) => day.normalize()).toList(growable: false),
+    );
+    if (!approveChanges || normalized.hasCurrentAuthorization) {
+      return normalized;
+    }
+    return normalized.approve(atUtc: authorizedAtUtc);
+  }
 
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
-    'days': days.map((d) => d.toJson()).toList(),
+    'timeZoneId': timeZoneId,
+    'days': days.map((day) => day.toJson()).toList(),
+    if (authorization != null) 'authorization': authorization!.toJson(),
   };
 
   factory RecordingSchedule.fromJson(Map<String, dynamic>? json) {
@@ -330,9 +483,32 @@ class RecordingSchedule {
       final dayIndex = (weekday - 1).clamp(0, 6).toInt();
       days[dayIndex] = DaySchedule.fromJson(map);
     }
+    final timeZoneId =
+        (json['timeZoneId'] as String?)?.trim().isNotEmpty == true
+            ? (json['timeZoneId'] as String).trim()
+            : kDeviceLocalScheduleTimeZone;
+    final rawAuthorization = json['authorization'];
+    if (rawAuthorization is Map) {
+      return RecordingSchedule(
+        enabled: json['enabled'] as bool? ?? false,
+        days: days,
+        timeZoneId: timeZoneId,
+        authorization: RecordingScheduleAuthorization.fromJson(
+          rawAuthorization.cast<String, dynamic>(),
+        ),
+        authorize: false,
+      );
+    }
+
+    // Backward-compatible migration: an already-persisted schedule represents
+    // prior explicit user intent. Bind it once instead of prompting merely
+    // because the app was upgraded.
     return RecordingSchedule(
       enabled: json['enabled'] as bool? ?? false,
       days: days,
+      timeZoneId: timeZoneId,
+      authorize: true,
+      initialAuthorizationRevision: 1,
     );
   }
 
@@ -340,13 +516,55 @@ class RecordingSchedule {
   bool operator ==(Object other) =>
       other is RecordingSchedule &&
       other.enabled == enabled &&
+      other.timeZoneId == timeZoneId &&
+      other.hasCurrentAuthorization == hasCurrentAuthorization &&
       _listEquals(other.days, days);
 
   @override
-  int get hashCode => Object.hash(enabled, Object.hashAll(days));
+  int get hashCode => Object.hash(
+    enabled,
+    timeZoneId,
+    hasCurrentAuthorization,
+    Object.hashAll(days),
+  );
 
   @override
-  String toString() => 'RecordingSchedule(enabled: $enabled, days: $days)';
+  String toString() =>
+      'RecordingSchedule(enabled: $enabled, timeZoneId: $timeZoneId, '
+      'authorized: $hasCurrentAuthorization, days: $days)';
+}
+
+String _normalizedTimeZoneId(String value) {
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? kDeviceLocalScheduleTimeZone : trimmed;
+}
+
+String _scheduleFingerprint(
+  bool enabled,
+  List<DaySchedule> days,
+  String timeZoneId,
+) {
+  final buffer = StringBuffer()
+    ..write('v1|')
+    ..write(enabled ? '1' : '0')
+    ..write('|')
+    ..write(_normalizedTimeZoneId(timeZoneId));
+  for (final day in days) {
+    buffer
+      ..write('|')
+      ..write(day.allDay ? 'A' : 'W')
+      ..write(':');
+    if (!day.allDay) {
+      for (final window in day.normalizedWindows()) {
+        buffer
+          ..write(window.startMinute)
+          ..write('-')
+          ..write(window.endMinute)
+          ..write(',');
+      }
+    }
+  }
+  return buffer.toString();
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {
