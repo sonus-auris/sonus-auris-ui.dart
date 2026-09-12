@@ -84,11 +84,16 @@ implemented_claims = [
   "content-free-generation-projection",
 ]
 remaining_claims = [
-  "wire-production-AppController-through-generation-guarded-commit",
   "replay-manifest-generated-ITF-through-Dart-adapter",
   "exercise-direct-and-backend-encryption-before-egress",
   "replay-crash-safe-retention-tombstones-through-production-SegmentIndex",
 ]
+# `wire-production-AppController-through-generation-guarded-commit` moved out of
+# remaining_claims: `SegmentIndexCommit` now has production call sites and both
+# `_commitSegmentMutation` and `_enforceRetention` run inside
+# `_withSegmentIndex`. `upload_generation_model.py`'s `production_wiring` report
+# counts those call sites on every run, so this cannot silently regress.
+wiring_status = "wired via SegmentIndexCommit; verified per-run by formal/upload_generation_model.py"
 
 [adapters.typescript]
 strategy = "json-lines-itf-driver"
@@ -120,6 +125,7 @@ refinement_status = "required"
 # actually run in CI. They also do not read segment_lifecycle.qnt, so a wrong
 # reading of the Dart is not invisible to them the way it is to two engines that
 # share one model.
+# CHECKERS.md is the authority on what each one proves.
 
 [procedures.upload_generation]
 schema_version = 1
@@ -137,11 +143,15 @@ invariants = [
   "late-result-stutters",
   "projection-is-content-free",
 ]
-# A counterexample is the deliverable. When one stops reproducing the fix has
-# landed and the scenario should be retired deliberately, not deleted quietly.
+# A counterexample is the deliverable for this one. When it stops reproducing
+# the fix has landed and the scenario should be retired deliberately, not
+# deleted quietly.
+# Fixed in this repository by the fromJson clamp; still reproduces in
+# sonus-auris-ui.dart, which has not received it.
 defect_scenarios = ["corrupt-index-regresses-acknowledgement"]
-# Declared equivalent, not passed; the argument and its source tripwire are in
-# the model.
+defect_status = "corrupt-index-regresses-acknowledgement = FIXED here, REPRODUCES in sonus-auris-ui.dart"
+# Declared equivalent, not passed. The argument and its source tripwire are in
+# the model; VACUITY.md is the authority on why that distinction matters.
 equivalent_mutants = ["invalidate_does_not_advance"]
 production_symbols = [
   "SegmentUploadStateMachine",
@@ -172,7 +182,8 @@ configurations = ["unguarded", "generation_guard", "reread", "lease", "productio
 # result rather than a defect in the model. `generation_guard`: retention is not
 # an upload transition. `reread`: only narrows the window. `lease`: the mutex is
 # not held across the network call, so serialising makes a write atomic but not
-# fresh. Before this branch, main itself detected as `unguarded`.
+# fresh, and the upload commits a row it snapshotted before the PUT. Before
+# this branch, main itself detected as `unguarded`.
 expected_unsafe = ["unguarded", "generation_guard", "reread", "lease"]
 expected_safe = ["production"]
 production_symbols = [
@@ -194,5 +205,6 @@ claim = "cross-language-conformance-vectors"
 database_env = "SONUS_TELEMETRY_DSN"
 production_symbols = ["ClientTelemetrySpan", "TelemetrySpanRecorder"]
 outcomes = ["accept", "reject", "sanitize"]
+# `kind` is a Dart enum, so the bad value cannot be constructed on that side.
 parity_exempt = ["unknown-kind"]
 rationale = "a span the Dart accepts and the database rejects fails the insert for every span in its batch"
