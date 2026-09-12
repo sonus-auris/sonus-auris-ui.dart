@@ -60,3 +60,7 @@ app.*.map.json
 .env.*
 !.env.example
 .direnv/
+
+# Sanctioned scratch locations - AGENTS.md requires both, trailing-slash form
+tmp/
+temp/
