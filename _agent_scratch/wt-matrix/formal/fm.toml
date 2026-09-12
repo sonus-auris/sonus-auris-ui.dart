@@ -1,0 +1,259 @@
+# Provisional manifest consumed directly by GitHub Actions until DEN-565 lands.
+schema_version = 1
+project = "sonus-auris-flutter.dart"
+model = "encrypted-segment-lifecycle-v1"
+language = "quint"
+spec = "formal/segment_lifecycle.qnt"
+tests = "formal/segment_lifecycle_test.qnt"
+main = "segment_lifecycle"
+init = "init"
+step = "step"
+invariants = ["segment_lifecycle_safety"]
+witnesses = [
+  "direct_upload_reached",
+  "partial_remote_without_ack_reached",
+  "retry_generation_reached",
+  "retention_tombstone_reached",
+  "unbacked_retention_failure_reached",
+  "ciphertext_egress_reached",
+]
+
+[bounds]
+segments = 1
+upload_generations = 2
+logical_remote_objects = 1
+derived_artifacts = 2
+retention_deadline_ticks = 4
+max_logical_time = 7
+upload_modes = 2
+tombstone_stages = 4
+
+[assumptions]
+plaintext_retention_hours = 100
+logical_tick_scale = "abstract; deadline is fixed and cannot be extended"
+remote_put_identity = "all retries address one logical segment object"
+# CONTRADICTED BY THE CODE. `upload_generation_model.py` checked this against
+# the Dart and it does not hold: `RecordingSegment.toJson`/`fromJson`
+# round-trip `activeUploadGeneration` verbatim, and nothing in `lib/` calls
+# `SegmentUploadStateMachine.restart`, so a restart RELOADS the active
+# generation rather than clearing it. Both Quint engines inherit this
+# assumption from here, so their agreement says nothing about it.
+#
+# Left in place rather than quietly corrected: the models below were written
+# against this sentence, and changing the assumption without re-reading them
+# would silently invalidate their results. Fix order is code first (clamp in
+# `fromJson`, or call `restart` in `loadSegments`), then this line.
+crash_model = "ASSUMED, AND FALSE: restart clears volatile upload state and preserves persisted index/tombstone state -- see formal/upload_generation_model.py"
+network_model = "successful egress is represented only after on-device sealing"
+
+[toolchain]
+quint = "0.32.0"
+node = "22"
+java = "21"
+flutter = "3.44.3"
+
+[simulation]
+max_samples = 10000
+max_steps = 35
+
+[verification]
+backend = "apalache"
+max_steps = 12
+profile = "push-and-scheduled"
+
+# Second engine, so that no property below rests on Apalache alone. Apalache is
+# symbolic (SMT-based) and bounded to `max_steps`; TLC is explicit-state and
+# enumerates the whole reachable graph of this finite model.
+#
+# NOTHING HERE HAS BEEN EXECUTED. See formal/TLC.md.
+[verification.cross_check]
+engine = "tlc"
+tool = "tla2tools.jar"
+tool_pin = "formal/scripts/tla2tools.lock"
+compiler = "quint compile --target=tlaplus"
+runner = "formal/scripts/check-tlc.sh"
+status = "written-by-inspection-never-executed"
+mode = "exhaustive"
+depth = 12
+simulate_traces = 20000
+# Checked by BOTH engines: the aggregate invariant and each of its ten
+# conjuncts, run individually so a TLC failure names itself.
+shared_invariants = [
+  "segment_lifecycle_safety",
+  "domain_bounds",
+  "no_plaintext_egress",
+  "uploaded_requires_verified_remote",
+  "permanent_copy_requires_verified_upload",
+  "deletion_is_crash_consistent",
+  "free_space_deletion_requires_backup",
+  "expired_unbacked_plaintext_is_recorded",
+  "hard_retention_ceiling",
+  "generation_binding",
+]
+# Empty, and that is a finding rather than an omission: segment_lifecycle.qnt
+# declares no `temporal` definitions. README.md states outright that "Unbounded
+# liveness is not claimed" and that crash recovery "requires the explicit
+# assumption that the app eventually restarts and is allowed to complete the
+# retained journal". That assumption is precisely a fairness constraint, and it
+# is the one thing TLC could check here that nothing checks today: a temporal
+# `always(tombstone_stage != TOMBSTONE_NONE implies eventually(index cleared))`
+# under weak fairness on the deletion actions. Writing it means editing the
+# model, which this change deliberately does not do.
+tlc_only_properties = []
+tlc_only_note = "no temporal definitions exist in this model; the crash-recovery convergence assumption documented in README.md is the obvious candidate and would be TLC-checkable under fairness on delete_derived_artifact / delete_audio_last / persist_deleted_index"
+tlc_contribution = "removes the 12-step horizon: an exhaustive run covers every reachable state of the finite model at any depth, including retention-deadline traces deeper than 12 transitions"
+apalache_contribution = "produces ITF counterexamples the Dart adapter pipeline consumes; tractable if explicit-state enumeration blows up"
+agreement_note = "agreement proves the property holds on the MODEL under two independent checking algorithms; it proves nothing about the Dart implementation, about the Quint-to-TLA+ compilation, or about the four-tick abstraction of the 100-hour deadline that both engines share"
+
+[traces]
+format = "itf"
+model_based_testing_metadata = true
+count = 8
+max_steps = 25
+
+[adapters.dart]
+strategy = "json-lines-itf-driver"
+targets = [
+  "lib/src/models/recording_segment.dart",
+  "lib/src/services/segment_upload_state_machine.dart",
+  "lib/src/app/app_controller.dart",
+  "lib/src/services/segment_index.dart",
+  "lib/src/services/s3_storage_client.dart",
+  "lib/src/services/sound_recorder_backend_client.dart",
+  "lib/src/retention/local_retention_policy.dart",
+  "test/segment_upload_state_machine_test.dart",
+]
+status = "partial-upload-generation-refinement"
+implemented_claims = [
+  "persisted-monotonic-upload-generations",
+  "restart-invalidates-active-generation",
+  "late-success-and-failure-stutter",
+  "local-deletion-invalidates-upload-authority",
+  "content-free-generation-projection",
+]
+remaining_claims = [
+  "replay-manifest-generated-ITF-through-Dart-adapter",
+  "exercise-direct-and-backend-encryption-before-egress",
+  "replay-crash-safe-retention-tombstones-through-production-SegmentIndex",
+]
+# `wire-production-AppController-through-generation-guarded-commit` moved out of
+# remaining_claims: `SegmentIndexCommit` now has production call sites and both
+# `_commitSegmentMutation` and `_enforceRetention` run inside
+# `_withSegmentIndex`. `upload_generation_model.py`'s `production_wiring` report
+# counts those call sites on every run, so this cannot silently regress.
+wiring_status = "wired via SegmentIndexCommit; verified per-run by formal/upload_generation_model.py"
+
+[adapters.typescript]
+strategy = "json-lines-itf-driver"
+status = "planned-for-shared-client-protocols"
+
+[procedures.retention_journal]
+schema_version = 1
+id = "sonus-retention-journal-v1"
+model = "formal/retention_journal_model.py"
+runner = "python3"
+adapter_protocol = "json-stdin/v1"
+claim = "finite-crash-interleaving-abstraction"
+transition_depth = 7
+invariants = [
+  "journal-before-delete",
+  "no-journal-no-stale-local-index",
+  "unbacked-expiry-visible",
+  "recovery-converges",
+  "terminal-idempotence",
+]
+production_symbols = ["SegmentIndex", "RetentionMutationStage", "loadSegments", "enforceDeviceRetention"]
+refinement_status = "required"
+
+# ---------------------------------------------------------------------------
+# Executable procedures over production Dart
+# ---------------------------------------------------------------------------
+#
+# These need nothing but CPython, which is why they have results and the Quint
+# rows above do not. CHECKERS.md is the authority on what each one proves.
+
+[procedures.upload_generation]
+schema_version = 1
+id = "sonus-upload-generation-v1"
+model = "formal/upload_generation_model.py"
+runner = "python3"
+claim = "exhaustive-explicit-state-over-transliterated-production-dart"
+max_generation = 3
+invariants = [
+  "domain-bounds",
+  "generation-binding",
+  "uploaded-requires-verified-remote",
+  "upload-authority-requires-local-plaintext",
+  "uploading-has-authority",
+  "late-result-stutters",
+  "projection-is-content-free",
+]
+# A counterexample is the deliverable for this one. When it stops reproducing
+# the fix has landed and the scenario should be retired deliberately, not
+# deleted quietly.
+# Fixed in this repository by the fromJson clamp; still reproduces in
+# sonus-auris-ui.dart, which has not received it.
+defect_scenarios = ["corrupt-index-regresses-acknowledgement"]
+defect_status = "corrupt-index-regresses-acknowledgement = FIXED here, REPRODUCES in sonus-auris-ui.dart"
+# Declared equivalent, not passed. The argument and its source tripwire are in
+# the model; VACUITY.md is the authority on why that distinction matters.
+equivalent_mutants = ["invalidate_does_not_advance"]
+production_symbols = [
+  "SegmentUploadStateMachine",
+  "SegmentIndexCommit",
+  "RecordingSegment.fromJson",
+  "RecordingSegment.toJson",
+]
+refinement_status = "syntactic-tripwire-only"
+
+[procedures.concurrent_retention]
+schema_version = 1
+id = "sonus-concurrent-retention-v1"
+model = "formal/concurrent_retention_model.py"
+runner = "python3"
+claim = "exhaustive-two-worker-interleaving-over-one-segment"
+audit_finding = "AUDIT-2026-08-22 F1"
+invariants = [
+  "no-unrecoverable-audio-loss",
+  "acknowledgement-is-durable",
+  # Scoped to exclude retention's own mutation window, which is the
+  # crash-consistency gap the tombstone journal explains and
+  # retention_journal_model.py already checks.
+  "index-does-not-claim-deleted-audio",
+  "lease-is-exclusive",
+]
+configurations = ["unguarded", "generation_guard", "reread", "lease", "production"]
+# Three of these are expected unsafe, and that is the point of the model rather
+# than a defect in it. `generation_guard` being unsafe says F1's own prescribed
+# fix would not have sufficed alone; `reread` being unsafe says the re-read only
+# narrows the window. `production` is what app_controller.dart does today.
+# Four of five are expected unsafe, each for a different reason, and that is the
+# result rather than a defect in the model. `generation_guard`: retention is not
+# an upload transition. `reread`: only narrows the window. `lease`: the mutex is
+# not held across the network call, so serialising makes a write atomic but not
+# fresh, and the upload commits a row it snapshotted before the PUT.
+expected_unsafe = ["unguarded", "generation_guard", "reread", "lease"]
+expected_safe = ["production"]
+production_symbols = [
+  "AppController._withSegmentIndex",
+  "AppController._commitSegmentMutation",
+  "AppController._enforceRetention",
+  "SegmentIndexCommit.spliced",
+]
+scope = "one segment, two workers, three steps each; cloud-retention expiry excluded so that a vanished remote key has exactly one cause"
+
+[procedures.client_span_contract]
+schema_version = 1
+id = "sonus-client-span-v1"
+model = "formal/check_client_span_contract.py"
+contract = "formal/contracts/client_span.v1.json"
+runner = "python3"
+claim = "cross-language-conformance-vectors"
+# The database half is skipped, never silently passed, when this is unset.
+database_env = "SONUS_TELEMETRY_DSN"
+migration = "supabase/migrations/20260823120000_client_telemetry_tracing.sql"
+production_symbols = ["ClientTelemetrySpan", "TelemetrySpanRecorder"]
+outcomes = ["accept", "reject", "sanitize"]
+# `kind` is a Dart enum, so the bad value cannot be constructed on that side.
+parity_exempt = ["unknown-kind"]
+rationale = "a span the Dart accepts and the database rejects fails the insert for every span in its batch"
