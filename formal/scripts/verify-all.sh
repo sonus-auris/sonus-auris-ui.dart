@@ -35,7 +35,7 @@
 #   reported, counted, and visible in the matrix; it is never silent.
 #
 # Usage:
-#   formal/scripts/verify-all.sh [all|list|manifests|quint|apalache|tlc|playback-tlc|stateright|kani|retention]
+#   formal/scripts/verify-all.sh [all|list|manifests|quint|apalache|tlc|playback-tlc|stateright|kani|retention|upload-gen|concurrency|span-contract|android-matrix|android-matrix-tlc]
 #
 # Exit status: non-zero if any checker FAILED. Skips do not fail the run by
 # default; set STRICT=1 to make a skip a failure, which is what a release gate
@@ -451,11 +451,121 @@ step_kani() {
   ( cd "$repo_root" && guard cargo kani )
 }
 
+# The Android action matrix. Two steps, because the two engines have different
+# prerequisites: the Python engine needs nothing but python3, while TLC needs
+# java and the pinned jar. Keeping them apart means a machine without the jar
+# still gets the first engine rather than skipping both.
+step_android_action_matrix() {
+  local model="$repo_root/formal/android_action_model.py"
+  [[ -f "$model" ]] || { absent "no Android action model in this repository"; return $?; }
+  have python3 || { absent "python3 is not installed"; return $?; }
+
+  local out="$artifacts_dir/android-action-matrix"
+  mkdir -p "$out"
+
+  # The catalog gate runs first: a model checked against a stale alphabet is
+  # checking the wrong app.
+  # Not piped into tee: a pipeline's status is the LAST command's, so `| tee`
+  # would swallow a failing gate and report the whole step green.
+  guard python3 "$repo_root/tool/action_catalog/verify_catalog.py" > "$out/catalog.log" 2>&1 || {
+    cat "$out/catalog.log" >&2
+    return 1
+  }
+  cat "$out/catalog.log"
+  # The engine-parity gate runs next. Two engines that have quietly drifted
+  # into covering different alphabets are not two engines over one abstraction,
+  # and "10M states, no error found" then reads as covering things TLC never
+  # touched. Same pipeline reason as above: not piped into tee.
+  guard python3 "$repo_root/tool/action_catalog/check_engine_parity.py" \
+    > "$out/engine-parity.log" 2>&1 || {
+    cat "$out/engine-parity.log" >&2
+    return 1
+  }
+  cat "$out/engine-parity.log"
+  guard python3 "$model" --max-depth 7 > "$out/verify.json"
+  guard python3 "$model" --negation-tests > "$out/negation-tests.json"
+  guard python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("android action matrix: %d states, %d transitions, exhaustive to depth %s, %d safety invariants held, %d defect invariants refuted, %d non-vacuous obligations" % (r["reachable_states"], r["transitions"], r["depth_bound"], len(r["safety_invariants_held"]), len(r["defect_invariants_refuted"]), r["invariant_obligations_tested"]))' "$out/verify.json"
+}
+
+step_android_action_matrix_tlc() {
+  local runner="$repo_root/formal/scripts/check-android-matrix-tlc.sh"
+  [[ -f "$runner" ]] || { absent "no TLC runner for the Android action matrix"; return $?; }
+  have java || { absent "java is not installed"; return $?; }
+  local status=0
+  guard bash "$runner" all || status=$?
+  if (( status == EXIT_TOOL_ABSENT )); then
+    absent "tla2tools.jar is not fetched; run formal/scripts/fetch-tla2tools.sh"
+    return $?
+  fi
+  return "$status"
+}
+
+# The playback session. TLC only: formal/playback_session.qnt models the same
+# machine but has never been executed, because quint installs from npm. The
+# TLA+ module is hand-written from the Dart and needs only java and the jar.
+step_playback_session_tlc() {
+  local runner="$repo_root/formal/scripts/check-playback-session-tlc.sh"
+  [[ -f "$runner" ]] || { absent "no TLC runner for the playback session"; return $?; }
+  have java || { absent "java is not installed"; return $?; }
+  local status=0
+  guard bash "$runner" all || status=$?
+  if (( status == EXIT_TOOL_ABSENT )); then
+    absent "tla2tools.jar is not fetched; run formal/scripts/fetch-tla2tools.sh"
+    return $?
+  fi
+  return "$status"
+}
+
 step_retention_journal() {
   local model="$repo_root/formal/retention_journal_model.py"
   [[ -f "$model" ]] || { absent "no retention journal procedure in this repository"; return $?; }
   have python3 || { absent "python3 is not installed"; return $?; }
   guard python3 "$model"
+}
+
+# --------------------------------------------------------------------------
+# Engines that read production Dart
+# --------------------------------------------------------------------------
+#
+# CHECKERS.md's standing complaint is that Apalache and TLC both read the same
+# `.qnt`, so a wrong reading of the Dart is invisible to both identically.
+# These three do not read the `.qnt` at all. They are transliterations of, or
+# tripwires on, the production source, and they need nothing but CPython -- so
+# unlike every engine above them, they actually run in CI.
+
+step_upload_generation() {
+  local model="$repo_root/formal/upload_generation_model.py"
+  [[ -f "$model" ]] || { absent "no upload-generation model in this repository"; return $?; }
+  have python3 || { absent "python3 is not installed"; return $?; }
+  guard python3 "$model"
+}
+
+step_concurrent_retention() {
+  local model="$repo_root/formal/concurrent_retention_model.py"
+  [[ -f "$model" ]] || { absent "no concurrent-retention model in this repository"; return $?; }
+  have python3 || { absent "python3 is not installed"; return $?; }
+  guard python3 "$model"
+}
+
+# The span contract has two halves and only one of them needs a database. The
+# vector-structure and Dart-parity checks always run; the PostgreSQL replay runs
+# only when SONUS_TELEMETRY_DSN points at a database with
+# supabase/migrations/20260823120000_client_telemetry_tracing.sql applied.
+#
+# The half that runs unconditionally is the one that catches the expensive bug:
+# a span the Dart accepts and the database rejects takes its whole batch down.
+step_span_contract() {
+  local checker="$repo_root/formal/check_client_span_contract.py"
+  [[ -f "$checker" ]] || { absent "no client-span contract in this repository"; return $?; }
+  have python3 || { absent "python3 is not installed"; return $?; }
+  guard python3 "$checker" --check-dart-parity || return $?
+  if [[ -z "${SONUS_TELEMETRY_DSN:-}" ]]; then
+    echo "NOTE: Dart parity checked; set SONUS_TELEMETRY_DSN to also replay through PostgreSQL."
+    guard python3 "$checker" --check-vectors
+    return $?
+  fi
+  have psql || { absent "SONUS_TELEMETRY_DSN is set but psql is not on PATH"; return $?; }
+  guard python3 "$checker" --dsn "$SONUS_TELEMETRY_DSN"
 }
 
 # --------------------------------------------------------------------------
@@ -502,6 +612,12 @@ run_all() {
   mkdir -p "$artifacts_dir"
   run_step manifests "formal/*.toml" step_manifests
   run_step retention "crash-recovery procedure" step_retention_journal
+  run_step upload-gen "upload generations, PRODUCTION Dart" step_upload_generation
+  run_step concurrency "upload/retention race (F1)" step_concurrent_retention
+  run_step span-contract "client span wire contract" step_span_contract
+  run_step android-matrix "action ordering (engine 1)" step_android_action_matrix
+  run_step android-matrix-tlc "action ordering (engine 2)" step_android_action_matrix_tlc
+  run_step playback-tlc "playback session (TLC)" step_playback_session_tlc
   run_step quint "typecheck, tests, simulation" step_quint
   run_step apalache "bounded symbolic (engine 1)" step_apalache
   run_step tlc "explicit-state (engine 2)" step_tlc
@@ -537,7 +653,10 @@ run_list() {
     "playback-tlc|java|formal/scripts/check-playback-session-tlc.sh" \
     "stateright|cargo|formal/stateright/Cargo.toml" \
     "kani|cargo-kani|src/service.rs" \
-    "retention|python3|formal/retention_journal_model.py"; do
+    "retention|python3|formal/retention_journal_model.py" \
+    "upload-gen|python3|formal/upload_generation_model.py" \
+    "concurrency|python3|formal/concurrent_retention_model.py" \
+    "span-contract|python3|formal/check_client_span_contract.py"; do
     name=${probe%%|*}
     cmd=$(cut -d'|' -f2 <<<"$probe")
     artefact=${probe##*|}
@@ -592,12 +711,34 @@ case "$mode" in
     run_step kani "bounded, PRODUCTION Rust" step_kani
     print_matrix
     ;;
+  upload-gen)
+    run_step upload-gen "upload generations, PRODUCTION Dart" step_upload_generation
+    print_matrix
+    ;;
+  concurrency)
+    run_step concurrency "upload/retention race (F1)" step_concurrent_retention
+    print_matrix
+    ;;
+  span-contract)
+    run_step span-contract "client span wire contract" step_span_contract
+    print_matrix
+    ;;
   retention)
     run_step retention "crash-recovery procedure" step_retention_journal
+    ;;
+  android-matrix)
+    run_step android-matrix "action ordering (engine 1)" step_android_action_matrix
+    ;;
+  android-matrix-tlc)
+    run_step android-matrix-tlc "action ordering (engine 2)" step_android_action_matrix_tlc
+    print_matrix
+    ;;
+  playback-tlc)
+    run_step playback-tlc "playback session (TLC)" step_playback_session_tlc
     print_matrix
     ;;
   *)
-    echo "usage: $0 [all|list|manifests|quint|apalache|tlc|playback-tlc|stateright|kani|retention]" >&2
+    echo "usage: $0 [all|list|manifests|quint|apalache|tlc|playback-tlc|stateright|kani|retention|upload-gen|concurrency|span-contract|android-matrix|android-matrix-tlc]" >&2
     exit 2
     ;;
 esac
