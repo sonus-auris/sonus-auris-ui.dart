@@ -35,9 +35,10 @@ concurrency:
 
 jobs:
   ios-compile:
-    # in_app_purchase_storekit requires StoreKit APIs from Xcode 16. macos-14's
-    # older Xcode caused recent builds to fail on win-back offer symbols.
-    runs-on: macos-15
+    # App Store Connect requires Xcode 26+ / the iOS 26 SDK for uploads since
+    # 2026-04-28. Keep ordinary compile evidence on the same accepted toolchain
+    # used by the protected signed/TestFlight lane.
+    runs-on: macos-26
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -50,10 +51,16 @@ jobs:
           flutter-version: 3.44.2
           cache: true
 
-      - name: Toolchain evidence
+      - name: Enforce TestFlight Apple toolchain
+        shell: bash
         run: |
+          set -euo pipefail
           flutter --version
           xcodebuild -version
+          xcode_version="$(xcodebuild -version | awk '/^Xcode / {print $2; exit}')"
+          xcode_major="${xcode_version%%.*}"
+          [[ "$xcode_major" =~ ^[0-9]+$ ]] || { echo "::error::Unable to parse Xcode version: $xcode_version"; exit 1; }
+          (( xcode_major >= 26 )) || { echo "::error::App Store Connect requires Xcode 26+ for iOS uploads as of 2026-04-28"; exit 1; }
 
       - run: flutter pub get
 
@@ -74,7 +81,7 @@ jobs:
   ios-signed-ipa:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.signed_ipa || inputs.upload_to_app_store) && github.ref == 'refs/heads/main' }}
     needs: ios-compile
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 55
     environment:
       name: mobile-production
@@ -95,6 +102,17 @@ jobs:
           channel: stable
           flutter-version: 3.44.2
           cache: true
+
+      - name: Enforce TestFlight Apple toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version
+          xcodebuild -version
+          xcode_version="$(xcodebuild -version | awk '/^Xcode / {print $2; exit}')"
+          xcode_major="${xcode_version%%.*}"
+          [[ "$xcode_major" =~ ^[0-9]+$ ]] || { echo "::error::Unable to parse Xcode version: $xcode_version"; exit 1; }
+          (( xcode_major >= 26 )) || { echo "::error::App Store Connect requires Xcode 26+ for iOS uploads as of 2026-04-28"; exit 1; }
 
       - name: Require release configuration and signing material
         env:
