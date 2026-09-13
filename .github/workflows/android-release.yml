@@ -42,6 +42,10 @@ concurrency:
   group: mobile-production-android
   cancel-in-progress: false
 
+env:
+  # Must remain identical to android/app/build.gradle.kts and android/fastlane/Appfile.
+  PLAY_PACKAGE_NAME: com.ores.sonus_auris
+
 jobs:
   android-signed-aab:
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -75,6 +79,21 @@ jobs:
           channel: stable
           flutter-version: 3.44.2
           cache: true
+
+      - name: Verify durable Google Play identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_id="$(sed -n 's/^[[:space:]]*applicationId = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          fastlane_id="$(sed -n 's/^[[:space:]]*package_name("\([^"]*\)").*/\1/p' android/fastlane/Appfile | head -n 1)"
+          [[ "$gradle_id" == "$PLAY_PACKAGE_NAME" ]] || {
+            echo "::error::Gradle applicationId '$gradle_id' does not match Play package '$PLAY_PACKAGE_NAME'"
+            exit 1
+          }
+          [[ "$fastlane_id" == "$PLAY_PACKAGE_NAME" ]] || {
+            echo "::error::Fastlane package '$fastlane_id' does not match Play package '$PLAY_PACKAGE_NAME'"
+            exit 1
+          }
 
       - name: Require production configuration and upload key
         run: |
@@ -128,7 +147,7 @@ jobs:
         run: >-
           python3 scripts/release/publish_google_play.py
           --dry-run
-          --package-name com.ores.audio_dashcam
+          --package-name "$PLAY_PACKAGE_NAME"
           --aab build/app/outputs/bundle/release/app-release.aab
           --track '${{ inputs.play_track }}'
           --status '${{ inputs.play_status }}'
@@ -179,7 +198,7 @@ jobs:
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: >-
           python3 scripts/release/publish_google_play.py
-          --package-name com.ores.audio_dashcam
+          --package-name "$PLAY_PACKAGE_NAME"
           --aab build/app/outputs/bundle/release/app-release.aab
           --track '${{ inputs.play_track }}'
           --status '${{ inputs.play_status }}'
