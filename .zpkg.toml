@@ -16,3 +16,4 @@ adapter = "dart"
 [dependencies]
 "oresoftware/next-loggers-dart" = "=0.1.0"
 "oresoftware/ores-dnd" = "^0.1.0"
+"oresoftware/ores-flutter" = "^0.1.0"
