@@ -23,7 +23,7 @@ if [[ -n "${SIGNING_PROFILE_PATH:-}" ]]; then
     echo "Provisioning profile does not exist: $SIGNING_PROFILE_PATH" >&2
     exit 1
   }
-  profile_plist="$(mktemp "${TMPDIR:-/tmp}/sonus-profile.XXXXXX.plist")"
+  profile_plist="$(mktemp "${TMPDIR:-/tmp}/sonus-profile.XXXXXX")"
   trap 'rm -f "${profile_plist:-}"' EXIT
   security cms -D -i "$SIGNING_PROFILE_PATH" > "$profile_plist"
   profile_team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$profile_plist")"
