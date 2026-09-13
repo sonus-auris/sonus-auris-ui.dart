@@ -18,6 +18,26 @@ export_opts="ios/ExportOptions.plist"
 [[ -f "$export_opts" ]] || { echo "Missing $export_opts" >&2; exit 1; }
 : "${DEVELOPMENT_TEAM:?Set DEVELOPMENT_TEAM to the Apple Developer Team ID used for com.ores.audioDashcam}"
 
+if [[ -n "${SIGNING_PROFILE_PATH:-}" ]]; then
+  [[ -f "$SIGNING_PROFILE_PATH" ]] || {
+    echo "Provisioning profile does not exist: $SIGNING_PROFILE_PATH" >&2
+    exit 1
+  }
+  profile_plist="$(mktemp "${TMPDIR:-/tmp}/sonus-profile.XXXXXX.plist")"
+  trap 'rm -f "${profile_plist:-}"' EXIT
+  security cms -D -i "$SIGNING_PROFILE_PATH" > "$profile_plist"
+  profile_team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$profile_plist")"
+  profile_app_id="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$profile_plist")"
+  [[ "$profile_team" == "$DEVELOPMENT_TEAM" ]] || {
+    echo "Provisioning profile TeamIdentifier '$profile_team' does not match DEVELOPMENT_TEAM '$DEVELOPMENT_TEAM'." >&2
+    exit 1
+  }
+  [[ "$profile_app_id" == *.com.ores.audioDashcam ]] || {
+    echo "Provisioning profile application-identifier '$profile_app_id' is not for com.ores.audioDashcam." >&2
+    exit 1
+  }
+fi
+
 missing_config=()
 for name in SONUS_BACKEND_BASE_URL SONUS_SUPABASE_URL SONUS_SUPABASE_ANON_KEY; do
   [[ -n "${!name:-}" ]] || missing_config+=("$name")
