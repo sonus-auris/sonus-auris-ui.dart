@@ -74,3 +74,9 @@ temp/
 tmp
 temp
 temp/worktrees
+
+# DEN-3956 (chore/DEN-3956-scratch-ignores-20260912): the two patterns the
+# root-anchored rules above do not cover — a hidden scratch dir, and worktree
+# roots nested below the repository root.
+.tmp/
+**/tmp/worktrees/
