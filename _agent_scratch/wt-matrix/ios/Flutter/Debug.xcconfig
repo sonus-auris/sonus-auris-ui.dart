@@ -1,0 +1,11 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+#include "Generated.xcconfig"
+// DEVELOPMENT_TEAM lives here, not in project.pbxproj: the pbxproj is a
+// generated-ish file that Xcode rewrites, and a team id is per-account, not
+// per-repo. Signing.xcconfig is gitignored and optional (`#include?`), so a
+// checkout without it still builds. scripts/release/ios-build-ipa.sh writes it
+// from $DEVELOPMENT_TEAM before every release build; a local developer creates
+// it once by hand:
+//   printf 'DEVELOPMENT_TEAM=ABCDE12345\n' > ios/Flutter/Signing.xcconfig
+// Keep it to signing identity only — it is included by every configuration.
+#include? "Signing.xcconfig"

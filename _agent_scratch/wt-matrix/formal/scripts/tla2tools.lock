@@ -1,0 +1,36 @@
+# Pin for the TLC model checker used as the second engine over this
+# repository's Quint models. Read by formal/scripts/check-tlc.sh; the human
+# instructions are in formal/TLC.md.
+#
+# FILLED IN 2026-08-23. The jar was fetched from the GitHub release asset named
+# by `url` below, hashed with `sha256sum`, and used to run TLC to completion on
+# formal/tlc/android_action_matrix.tla. `formal/scripts/fetch-tla2tools.sh`
+# re-fetches and re-verifies against this pin, so every environment and CI job
+# gets the same bytes.
+schema_version = 1
+
+[tla2tools]
+# The TLA+ tools are a single fat jar published as a GitHub release asset by
+# the TLA+ project. tlc2.TLC (the model checker), SANY (the parser) and the
+# TLA+ standard modules are all inside it; there is no separate download.
+name = "tla2tools.jar"
+version = "1.8.0"
+source = "https://github.com/tlaplus/tlaplus"
+url = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+# `sha256sum tla2tools.jar` on the fetched release asset, 2026-08-23.
+# TLC self-reports as `TLC2 Version 2026.08.21.155922 (rev: 9787e65)`, which is
+# the build inside the v1.8.0 asset as published today.
+sha256 = "eabd140a70f49eb9305a3bd3f3df944eddf87e5a90d329789085f8953a80533a"
+# Where check-tlc.sh looks for the jar when TLA2TOOLS_JAR is not set.
+install_path = "formal/tools/tla2tools.jar"
+# The manifests pin java = "21" under [toolchain]. TLA+ 1.8.0 needs 11+.
+java_minimum = 17
+java_pinned = 21
+verification_status = "fetched, hashed, and executed 2026-08-23"
+# What has actually been run with this jar, so the claim stays sized to the fact.
+executed = [
+  "tlc2.TLC on formal/tlc/android_action_matrix.tla (exhaustive, all invariants)",
+]
+not_executed = [
+  "any Quint-compiled module: quint compile --target=tlaplus needs npm, and the npm registry is unreachable from the authoring environment",
+]
