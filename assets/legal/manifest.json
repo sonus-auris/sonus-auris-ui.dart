@@ -1,0 +1,56 @@
+{
+  "schema_version": "sonus.mobile-legal.v1",
+  "canonical_repository": "sonus-auris/sonus-auris-docs",
+  "canonical_source_commit": "1ec590ba632a9cb3d7f4913c4a88a875732fa8d2",
+  "canonical_manifest_commit": "36c5ef64e3dea5fa849d51517712aa1394283ca2",
+  "render_profile": "mobile-bundle-v1",
+  "platforms": ["android", "ios"],
+  "release_approved": false,
+  "assets": [
+    {
+      "id": "mobile_eula",
+      "canonical_source_path": "docs/legal/external/mobile-app-end-user-license-agreement.md",
+      "path": "assets/legal/mobile-app-end-user-license-agreement.md",
+      "sha256": "8d7a7e44fcc193f1a357be99aeeaca5d022d0df54b9b66c8193b7648015436ed",
+      "approval_status": "draft",
+      "effective_date": null,
+      "approval_record": null
+    },
+    {
+      "id": "privacy_permissions",
+      "canonical_source_path": "docs/legal/external/mobile-privacy-and-permissions-notice.md",
+      "path": "assets/legal/mobile-privacy-and-permissions-notice.md",
+      "sha256": "c210bec3d868976fa50bab558663b7e9b48684edbb468ba2ba45f19b49248831",
+      "approval_status": "draft",
+      "effective_date": null,
+      "approval_record": null
+    },
+    {
+      "id": "subscription_terms",
+      "canonical_source_path": "docs/legal/external/subscription-and-in-app-purchase-terms.md",
+      "path": "assets/legal/subscription-and-in-app-purchase-terms.md",
+      "sha256": "ce4ca1cd3e02926678184dd0201f06c032cb66ff6436bb807c55341eed07375d",
+      "approval_status": "draft",
+      "effective_date": null,
+      "approval_record": null
+    },
+    {
+      "id": "audio_feature_consent",
+      "canonical_source_path": "docs/legal/external/optional-audio-feature-consent.md",
+      "path": "assets/legal/optional-audio-feature-consent.md",
+      "sha256": "8452df191cb25e7ab9f8c80981eb09c79c7b5f193ab5ba7c6780cf1234b8b075",
+      "approval_status": "draft",
+      "effective_date": null,
+      "approval_record": null
+    },
+    {
+      "id": "beta_terms",
+      "canonical_source_path": "docs/legal/external/mobile-beta-testing-and-pre-release-agreement.md",
+      "path": "assets/legal/mobile-beta-testing-and-pre-release-agreement.md",
+      "sha256": "c5b13fc65cb70e418d4795457368b72bb48363dd010d0c5d769dd2184e243362",
+      "approval_status": "draft",
+      "effective_date": null,
+      "approval_record": null
+    }
+  ]
+}

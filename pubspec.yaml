@@ -118,3 +118,4 @@ flutter:
   assets:
     - macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_32.png
     - windows/runner/resources/app_icon.ico
+    - assets/legal/

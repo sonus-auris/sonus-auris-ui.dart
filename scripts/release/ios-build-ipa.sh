@@ -9,6 +9,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
+python3 scripts/check_legal_assets.py --release
+
 [[ "$(uname)" == "Darwin" ]] || { echo "iOS builds require macOS + Xcode." >&2; exit 1; }
 command -v xcodebuild >/dev/null || { echo "Xcode (xcodebuild) not found." >&2; exit 1; }
 
