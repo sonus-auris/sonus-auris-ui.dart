@@ -19,6 +19,16 @@ enum RetentionMutationStage {
 
 enum _LocalDeletionReason { retention, freeSpace }
 
+const _outsideAppStorageMessage =
+    'Refusing to delete an artifact outside app storage';
+
+class _ArtifactOutsideAppStorageError extends StateError {
+  _ArtifactOutsideAppStorageError(this.artifactPath)
+    : super(_outsideAppStorageMessage);
+
+  final String artifactPath;
+}
+
 class SegmentIndex {
   SegmentIndex({
     SegmentBaseDirectoryProvider? baseDirectoryProvider,
@@ -240,12 +250,29 @@ class SegmentIndex {
 
       final expiredBeforeBackup =
           !segment.isUploaded && !segment.isPermanentlySaved;
+      late final List<String> artifactPaths;
+      try {
+        artifactPaths = await _artifactPathsForSegment(segment);
+      } on _ArtifactOutsideAppStorageError {
+        // iOS can preserve metadata while assigning the app a new container
+        // identifier. Never follow the old absolute path; just forget the stale
+        // local reference so retention cannot make app startup fail forever.
+        updated.add(
+          _applyLocalRemoval(
+            segment,
+            cutoffUtc: cutoff,
+            expiredBeforeBackup: expiredBeforeBackup,
+          ),
+        );
+        await _removeArtifactInventoryEntry(segment.id);
+        continue;
+      }
       final tombstone = _RetentionTombstone(
         segmentId: segment.id,
         reason: _LocalDeletionReason.retention,
         cutoffUtc: cutoff,
         expiredBeforeBackup: expiredBeforeBackup,
-        artifactPaths: await _artifactPathsForSegment(segment),
+        artifactPaths: artifactPaths,
       );
       await _putRetentionTombstone(tombstone);
       await _notifyMutation(
@@ -316,12 +343,23 @@ class SegmentIndex {
         } catch (_) {}
       }
 
+      late final List<String> artifactPaths;
+      try {
+        artifactPaths = await _artifactPathsForSegment(segment);
+      } on _ArtifactOutsideAppStorageError {
+        // The referenced file is not in this installation's storage, so it
+        // cannot be consuming this installation's free-space budget. Forget the
+        // stale metadata without attempting any out-of-sandbox deletion.
+        replacements[segment.id] = segment.copyWith(localPath: null);
+        await _removeArtifactInventoryEntry(segment.id);
+        continue;
+      }
       final tombstone = _RetentionTombstone(
         segmentId: segment.id,
         reason: _LocalDeletionReason.freeSpace,
         cutoffUtc: DateTime.now().toUtc(),
         expiredBeforeBackup: false,
-        artifactPaths: await _artifactPathsForSegment(segment),
+        artifactPaths: artifactPaths,
       );
       await _putRetentionTombstone(tombstone);
       try {
@@ -370,10 +408,31 @@ class SegmentIndex {
   ) async {
     final audioPath = await _validatedArtifactPath(segment.localPath!);
     final inventory = await _readArtifactInventory();
+    final registered = inventory[segment.id] ?? const <String>[];
+    final validatedRegistered = <String>[];
+    var inventoryChanged = false;
+    for (final path in registered) {
+      try {
+        validatedRegistered.add(await _validatedArtifactPath(path));
+      } on _ArtifactOutsideAppStorageError {
+        // A derived artifact can carry the same stale absolute iOS-container
+        // prefix. Prune only the metadata; never touch the external path.
+        inventoryChanged = true;
+      }
+    }
+    if (inventoryChanged) {
+      if (validatedRegistered.isEmpty) {
+        inventory.remove(segment.id);
+      } else {
+        inventory[segment.id] = validatedRegistered;
+      }
+      await _saveArtifactInventory(inventory);
+    }
+
     final paths = <String>{
       _spectralSidecarPath(audioPath),
       '$audioPath.part',
-      ...?inventory[segment.id],
+      ...validatedRegistered,
       audioPath,
     };
 
@@ -402,7 +461,7 @@ class SegmentIndex {
     );
     final normalized = await _canonicalizedPath(File(raw).absolute.path);
     if (!p.equals(base, normalized) && !p.isWithin(base, normalized)) {
-      throw StateError('Refusing to delete an artifact outside app storage');
+      throw _ArtifactOutsideAppStorageError(raw);
     }
     return normalized;
   }
@@ -441,6 +500,22 @@ class SegmentIndex {
     }
   }
 
+  RecordingSegment _applyLocalRemoval(
+    RecordingSegment segment, {
+    required DateTime cutoffUtc,
+    required bool expiredBeforeBackup,
+  }) {
+    return segment.copyWith(
+      localPath: null,
+      uploadStatus: expiredBeforeBackup
+          ? SegmentUploadStatus.failed
+          : segment.uploadStatus,
+      error: expiredBeforeBackup
+          ? '$retentionExpiredErrorPrefix at ${cutoffUtc.toUtc().toIso8601String()}.'
+          : segment.error,
+    );
+  }
+
   RecordingSegment _applyTombstone(
     RecordingSegment segment,
     _RetentionTombstone tombstone,
@@ -448,14 +523,10 @@ class SegmentIndex {
     final expiredBeforeBackup =
         tombstone.reason == _LocalDeletionReason.retention &&
         tombstone.expiredBeforeBackup;
-    return segment.copyWith(
-      localPath: null,
-      uploadStatus: expiredBeforeBackup
-          ? SegmentUploadStatus.failed
-          : segment.uploadStatus,
-      error: expiredBeforeBackup
-          ? '$retentionExpiredErrorPrefix at ${tombstone.cutoffUtc.toIso8601String()}.'
-          : segment.error,
+    return _applyLocalRemoval(
+      segment,
+      cutoffUtc: tombstone.cutoffUtc,
+      expiredBeforeBackup: expiredBeforeBackup,
     );
   }
 
@@ -474,6 +545,17 @@ class SegmentIndex {
     for (final tombstone in tombstones) {
       try {
         await _deleteArtifactPaths(tombstone.artifactPaths);
+      } on _ArtifactOutsideAppStorageError {
+        // A journal written by an earlier iOS app container must not brick the
+        // next launch. The old path remains untouched; only stale metadata is
+        // converged to the already-intended local-deletion state.
+        final segment = byId[tombstone.segmentId];
+        if (segment != null) {
+          byId[tombstone.segmentId] = _applyTombstone(segment, tombstone);
+          changed = true;
+        }
+        await _removeArtifactInventoryEntry(tombstone.segmentId);
+        continue;
       } catch (error) {
         final segment = byId[tombstone.segmentId];
         if (segment != null) {
