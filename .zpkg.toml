@@ -15,4 +15,7 @@ adapter = "dart"
 
 [dependencies]
 "oresoftware/next-loggers-dart" = "=0.1.0"
-"oresoftware/ores-dnd" = "^0.1.0"
+
+# Re-add oresoftware/ores-dnd only after 0.1.0 is published and the exact
+# artifact is recorded in .zpkg.lock. An unlocked direct dependency makes
+# every frozen clean-checkout build fail before Flutter dependency resolution.
