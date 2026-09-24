@@ -85,7 +85,7 @@ jobs:
           path: |
             permission-smoke-api-${{ matrix.api-level }}.png
             permission-smoke-evidence-api-${{ matrix.api-level }}/**
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Package API-34-tested direct-install debug APK
@@ -180,5 +180,5 @@ jobs:
         with:
           name: background-recording-evidence
           path: background-recording-evidence/**
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
