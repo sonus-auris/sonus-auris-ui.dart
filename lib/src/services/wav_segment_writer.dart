@@ -1,4 +1,5 @@
-// Streams PCM samples into a growable WAV file and patches the RIFF/data header sizes on finalize.
+// Streams PCM samples into a growable WAV file and keeps a crash-recoverable
+// RIFF/data header durably checkpointed while capture is still active.
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,14 +9,23 @@ class WavSegmentWriter {
     required this.sampleRate,
     required this.channels,
     required this._file,
-  });
+    required this.durabilityInterval,
+    required DateTime openedAt,
+  }) : _lastDurabilityCheckpoint = openedAt;
+
+  /// Bound the amount of audio that can exist only in userspace / OS buffers.
+  /// A one-second default keeps the durability window small without forcing an
+  /// fsync for every ~100 ms microphone callback.
+  static const defaultDurabilityInterval = Duration(seconds: 1);
 
   final String path;
   final int sampleRate;
   final int channels;
+  final Duration durabilityInterval;
   final RandomAccessFile _file;
   int _pcmBytes = 0;
   bool _closed = false;
+  DateTime _lastDurabilityCheckpoint;
 
   int get pcmBytes => _pcmBytes;
 
@@ -31,19 +41,32 @@ class WavSegmentWriter {
     required String path,
     required int sampleRate,
     required int channels,
+    Duration durabilityInterval = defaultDurabilityInterval,
   }) async {
-    final tempFile = File('$path.part');
-    if (!await tempFile.parent.exists()) {
-      await tempFile.parent.create(recursive: true);
+    final output = File(path);
+    if (!await output.parent.exists()) {
+      await output.parent.create(recursive: true);
     }
-    final file = await tempFile.open(mode: FileMode.write);
-    await file.writeFrom(Uint8List(44));
-    return WavSegmentWriter._(
+
+    // Write directly to the discoverable final path. If the process is killed,
+    // SegmentIndex orphan recovery can see this WAV on the next launch instead
+    // of stranding the current recording in an ignored `.part` file.
+    final file = await output.open(mode: FileMode.write);
+    final openedAt = DateTime.now().toUtc();
+    final writer = WavSegmentWriter._(
       path: path,
       sampleRate: sampleRate,
       channels: channels,
       file: file,
+      durabilityInterval: durabilityInterval,
+      openedAt: openedAt,
     );
+
+    // The file is a valid empty WAV from the moment open() completes. This also
+    // establishes the file on durable storage before microphone data arrives.
+    await file.writeFrom(writer._header());
+    await file.flush();
+    return writer;
   }
 
   Future<void> write(Uint8List bytes) async {
@@ -52,19 +75,35 @@ class WavSegmentWriter {
     }
     await _file.writeFrom(bytes);
     _pcmBytes += bytes.length;
+
+    final now = DateTime.now().toUtc();
+    if (durabilityInterval == Duration.zero ||
+        now.difference(_lastDurabilityCheckpoint) >= durabilityInterval) {
+      await checkpoint(now: now);
+    }
+  }
+
+  /// Makes all PCM written so far independently playable and asks the OS to
+  /// flush it to storage. Capture can continue appending immediately afterward.
+  Future<void> checkpoint({DateTime? now}) async {
+    if (_closed) {
+      return;
+    }
+    await _file.setPosition(0);
+    await _file.writeFrom(_header());
+    await _file.setPosition(44 + _pcmBytes);
+    await _file.flush();
+    _lastDurabilityCheckpoint = (now ?? DateTime.now()).toUtc();
   }
 
   Future<File> close() async {
     if (_closed) {
       return File(path);
     }
+    await checkpoint();
     _closed = true;
-    await _file.setPosition(0);
-    await _file.writeFrom(_header());
-    await _file.flush();
     await _file.close();
-    final tempFile = File('$path.part');
-    return tempFile.rename(path);
+    return File(path);
   }
 
   Future<void> cancel() async {
@@ -72,9 +111,15 @@ class WavSegmentWriter {
       _closed = true;
       await _file.close();
     }
-    final tempFile = File('$path.part');
-    if (await tempFile.exists()) {
-      await tempFile.delete();
+    final output = File(path);
+    if (await output.exists()) {
+      await output.delete();
+    }
+    // Delete legacy/in-flight temp output too, so upgrading from an older build
+    // cannot leave plaintext debris behind after an explicit cancel.
+    final legacyPart = File('$path.part');
+    if (await legacyPart.exists()) {
+      await legacyPart.delete();
     }
   }
 

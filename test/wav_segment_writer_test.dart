@@ -37,4 +37,45 @@ void main() {
     expect(header.getUint16(22, Endian.little), 1);
     expect(writer.sampleCount, 2);
   });
+
+  test('active recording is immediately a discoverable valid WAV', () async {
+    final path = '${tempDir.path}/active.wav';
+    final writer = await WavSegmentWriter.open(
+      path: path,
+      sampleRate: 16000,
+      channels: 1,
+    );
+    addTearDown(writer.cancel);
+
+    final file = File(path);
+    expect(await file.exists(), isTrue);
+    expect(await File('$path.part').exists(), isFalse);
+
+    final bytes = await file.readAsBytes();
+    final header = ByteData.sublistView(Uint8List.fromList(bytes));
+    expect(bytes.length, 44);
+    expect(String.fromCharCodes(bytes.sublist(0, 4)), 'RIFF');
+    expect(String.fromCharCodes(bytes.sublist(8, 12)), 'WAVE');
+    expect(header.getUint32(40, Endian.little), 0);
+  });
+
+  test('checkpoint makes in-progress PCM playable before close', () async {
+    final path = '${tempDir.path}/checkpoint.wav';
+    final writer = await WavSegmentWriter.open(
+      path: path,
+      sampleRate: 16000,
+      channels: 1,
+      durabilityInterval: Duration.zero,
+    );
+    addTearDown(writer.cancel);
+
+    await writer.write(Uint8List.fromList([0, 0, 255, 127]));
+
+    final bytes = await File(path).readAsBytes();
+    final header = ByteData.sublistView(Uint8List.fromList(bytes));
+    expect(bytes.length, 48);
+    expect(header.getUint32(4, Endian.little), 40);
+    expect(header.getUint32(40, Endian.little), 4);
+    expect(writer.sampleCount, 2);
+  });
 }
