@@ -4,9 +4,9 @@ Dart/Flutter client — always-on rolling-window audio recorder (a dashcam for a
 
 ## Instruction discovery
 
-- Resolve the real path of `$PWD`, walk its ancestors through the filesystem root, and load every readable lowercase `agents.md` in root-to-leaf order.
+- Resolve the real path of `$PWD`, walk its ancestors through the filesystem root, and load every readable `AGENTS.md` or `agents.md` in root-to-leaf order.
 - Do not search sibling directories. Deduplicate canonical paths, detect symlink cycles, and report unreadable instruction files.
-- `AGENTS.md`, `.claude/CLAUDE.md`, `.gemini/GEMINI.md`, and `.openai/AGENTS.md` are compatibility pointers only; lowercase `agents.md` files are canonical.
+- At this repository root, `AGENTS.md` is canonical. Do not add a case-only `agents.md` sibling: the two paths collide on common case-insensitive filesystems. The `.claude/CLAUDE.md`, `.gemini/GEMINI.md`, and `.openai/AGENTS.md` files are compatibility pointers to this file.
 
 ## Linear mapping
 

@@ -31,8 +31,8 @@ jobs:
           from pathlib import Path
 
           root = Path.cwd()
-          canonical = root / "agents.md"
-          assert canonical.is_file(), "missing lowercase agents.md"
+          canonical = root / "AGENTS.md"
+          assert canonical.is_file(), "missing canonical AGENTS.md"
           text = canonical.read_text(encoding="utf-8")
           for phrase in (
               "github.com/sonus-auris",
@@ -43,14 +43,14 @@ jobs:
               "100 hours",
               "on-device encryption",
               "protected workflows",
+              "case-only `agents.md` sibling",
           ):
-              assert phrase in text, f"agents.md missing {phrase}"
+              assert phrase in text, f"AGENTS.md missing {phrase}"
 
           pointers = {
-              "AGENTS.md": "# Canonical agent instructions\n\nRead and apply [`agents.md`](agents.md). This compatibility file must not duplicate repository instructions.\n",
-              ".claude/CLAUDE.md": "# Canonical agent instructions\n\nRead and apply [`../agents.md`](../agents.md). Do not duplicate repository instructions here.\n",
-              ".gemini/GEMINI.md": "# Canonical agent instructions\n\nRead and apply [`../agents.md`](../agents.md). Do not duplicate repository instructions here.\n",
-              ".openai/AGENTS.md": "# Canonical agent instructions\n\nRead and apply [`../agents.md`](../agents.md). Do not duplicate repository instructions here.\n",
+              ".claude/CLAUDE.md": "# Canonical agent instructions\n\nRead and apply [`../AGENTS.md`](../AGENTS.md). Do not duplicate repository instructions here.\n",
+              ".gemini/GEMINI.md": "# Canonical agent instructions\n\nRead and apply [`../AGENTS.md`](../AGENTS.md). Do not duplicate repository instructions here.\n",
+              ".openai/AGENTS.md": "# Canonical agent instructions\n\nRead and apply [`../AGENTS.md`](../AGENTS.md). Do not duplicate repository instructions here.\n",
           }
           for relative, expected in pointers.items():
               path = root / relative
@@ -64,7 +64,7 @@ jobs:
           chain = []
           seen = set()
           for directory in ancestors:
-              candidate = directory / "agents.md"
+              candidate = directory / ("AGENTS.md" if directory == root else "agents.md")
               if not candidate.exists():
                   continue
               resolved = candidate.resolve(strict=True)
@@ -73,8 +73,8 @@ jobs:
                   continue
               seen.add(resolved)
               chain.append(resolved)
-          assert chain == [canonical.resolve()], f"wrong agents.md chain: {chain}"
-          print("agents.md chain for lib/:")
+          assert chain == [canonical.resolve()], f"wrong agent instruction chain: {chain}"
+          print("agent instruction chain for lib/:")
           for path in chain:
               print(f"  - {path.relative_to(root)}")
           PY
