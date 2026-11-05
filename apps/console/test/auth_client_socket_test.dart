@@ -1,7 +1,6 @@
 // Real TCP integration with GoTrue-shaped endpoints, not MockClient.
 import 'dart:convert';
 import 'dart:io';
-import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sonus_auris_console/src/config/console_config.dart';
@@ -48,7 +47,7 @@ void main() {
     status = (_) => 200;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     config = ConsoleConfig(
-      supabaseUrl: 'http://127.0.0.1:' + server.port.toString(),
+      supabaseUrl: 'http://127.0.0.1:${server.port}',
       supabaseAnonKey: 'sb_publishable_socket_test',
       authRedirectUrl: 'http://127.0.0.1/auth/callback',
     );
