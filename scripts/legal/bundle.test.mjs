@@ -22,7 +22,7 @@ test('production executable returns failure', () => { const r=spawnSync(process.
 test('signed release helpers invoke legal gate before Flutter', () => {
  for(const name of ['android-build-aab.sh','android-build-apk.sh','ios-build-ipa.sh']){
   const text=fs.readFileSync(path.join(root,'scripts/release',name),'utf8');
-  const gate=text.indexOf('node scripts/legal/require-production.mjs');
+  const gate=text.search(/^node scripts\/legal\/require-production\.mjs$/m);
   assert.ok(gate>=0,name);assert.ok(gate<text.indexOf('flutter pub get'),name);
  }
 });

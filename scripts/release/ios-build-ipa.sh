@@ -42,7 +42,7 @@ if [[ -n "${SONUS_BUILD_NUMBER:-}" ]]; then
   build_args+=(--build-number="$SONUS_BUILD_NUMBER")
 fi
 
-# Review assets may compile unsigned; they must not enter signed distributions.
+# Unsigned canaries can use review drafts. Require approval before signing.
 node scripts/legal/require-production.mjs
 
 echo "Flutter: $(flutter --version | head -1)"
