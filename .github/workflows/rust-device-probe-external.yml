@@ -93,9 +93,10 @@ jobs:
     name: Exact-head macOS CoreAudio metadata probe
     runs-on: macos-15
     timeout-minutes: 30
-    env:
-      SONUS_DEVICE_LAB_DIR: ${{ runner.temp }}/sonus-rust-coreaudio-evidence
     steps:
+      - name: Set runner-local evidence directory
+        run: printf 'SONUS_DEVICE_LAB_DIR=%s/sonus-rust-coreaudio-evidence\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check out exact Rust PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,6 +176,7 @@ jobs:
             --redact "$SONUS_DEVICE_LAB_DIR"
 
       - name: Audit retained Rust artifact
+        id: artifact_audit
         if: ${{ always() && steps.evidence_policy.outcome == 'success' }}
         run: |
           set -euo pipefail
@@ -184,10 +186,13 @@ jobs:
             | tee "$SONUS_DEVICE_LAB_DIR/audit.json"
 
       - name: Upload sanitized exact-head CoreAudio evidence
-        if: ${{ always() && steps.evidence_policy.outcome == 'success' }}
+        if: ${{ success() && steps.evidence_policy.outcome == 'success' && steps.artifact_audit.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sonus-rust-coreaudio-exact-head-0c906531
-          path: ${{ runner.temp }}/sonus-rust-coreaudio-evidence
+          path: |
+            ${{ runner.temp }}/sonus-rust-coreaudio-evidence/coreaudio.json
+            ${{ runner.temp }}/sonus-rust-coreaudio-evidence/coreaudio-repeat.json
+            ${{ runner.temp }}/sonus-rust-coreaudio-evidence/source.txt
           if-no-files-found: error
           retention-days: 7
